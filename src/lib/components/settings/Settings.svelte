@@ -605,6 +605,18 @@
         </div>
         <div class="setting-row">
           <div class="setting-label">
+            <span class="label-text">Highlight Today's Date</span>
+            <span class="label-hint"
+              >Highlight cells containing today's date using the accent colour</span
+            >
+          </div>
+          <Checkbox
+            checked={settings.highlightTodayDate}
+            onchange={(c) => update('highlightTodayDate', c)}
+          />
+        </div>
+        <div class="setting-row">
+          <div class="setting-label">
             <span class="label-text">Highlight Soft-Deleted Rows</span>
             <span class="label-hint"
               >Apply a coloured left border and background to rows that appear to be soft-deleted.

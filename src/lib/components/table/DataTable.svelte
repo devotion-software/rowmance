@@ -2372,6 +2372,25 @@
     return 'time';
   }
 
+  function isTodayValue(value: CellValue, dataType: string): boolean {
+    if (value === null || value === undefined) return false;
+    if (!isDatetimeishType(dataType)) return false;
+    if (getDatetimeInputType(dataType) === 'time') return false;
+    const normalized = String(value)
+      .trim()
+      .replace('T', ' ')
+      .replace(/\.\d+/, '')
+      .replace(/[+-]\d{2}:\d{2}$/, '');
+    const match = normalized.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!match) return false;
+    const now = new Date();
+    return (
+      Number(match[1]) === now.getFullYear() &&
+      Number(match[2]) === now.getMonth() + 1 &&
+      Number(match[3]) === now.getDate()
+    );
+  }
+
   const contextMenuColDataType = $derived(
     contextMenu?.colName
       ? (columns.find((c) => c.name === contextMenu!.colName)?.dataType ?? '')
@@ -3813,6 +3832,8 @@
                   col.defaultValue == null &&
                   (currentValue === null || currentValue === '')}
                 {@const typeCategory = getDataTypeCategory(col.dataType)}
+                {@const isToday =
+                  settings.highlightTodayDate && isTodayValue(currentValue, col.dataType)}
                 <td
                   class="data-cell"
                   class:cell-number={typeCategory === 'number'}
@@ -3822,6 +3843,7 @@
                   class:cell-focused={newRowFocusedCell?.rowKey === newRow.key &&
                     newRowFocusedCell?.col === colIndex}
                   class:cell-required-empty={isRequiredEmpty}
+                  class:cell-today={isToday}
                   style="width: {colWidths[originalIndex]}px; min-width: {colWidths[
                     originalIndex
                   ]}px; max-width: {colWidths[originalIndex]}px;"
@@ -4038,6 +4060,8 @@
                 highlightEnabled &&
                 cellValue !== null &&
                 String(cellValue).toLowerCase().includes(searchTerm.toLowerCase())}
+              {@const isToday =
+                settings.highlightTodayDate && isTodayValue(cellValue, col.dataType)}
               {@const isFkNavigable =
                 col.isForeignKey && cellValue !== null && !!onForeignKeyClick
                   ? isForeignKeyNavigable
@@ -4060,6 +4084,7 @@
                 class:cell-required-empty={isRequiredEmpty}
                 class:cell-fk={isFkNavigable}
                 class:cell-search-match={cellMatches}
+                class:cell-today={isToday}
                 style="width: {colWidths[originalIndex]}px; min-width: {colWidths[
                   originalIndex
                 ]}px; max-width: {colWidths[originalIndex]}px;"
@@ -4414,6 +4439,8 @@
                   col.defaultValue == null &&
                   (currentValue === null || currentValue === '')}
                 {@const typeCategory = getDataTypeCategory(col.dataType)}
+                {@const isToday =
+                  settings.highlightTodayDate && isTodayValue(currentValue, col.dataType)}
                 <td
                   class="data-cell"
                   class:cell-number={typeCategory === 'number'}
@@ -4423,6 +4450,7 @@
                   class:cell-focused={newRowFocusedCell?.rowKey === newRow.key &&
                     newRowFocusedCell?.col === colIndex}
                   class:cell-required-empty={isRequiredEmpty}
+                  class:cell-today={isToday}
                   style="width: {colWidths[originalIndex]}px; min-width: {colWidths[
                     originalIndex
                   ]}px; max-width: {colWidths[originalIndex]}px;"
@@ -5548,6 +5576,10 @@
 
   .data-cell.cell-search-match {
     background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+  }
+
+  .data-cell.cell-today {
+    color: var(--color-accent);
   }
 
   :global(.search-highlight) {

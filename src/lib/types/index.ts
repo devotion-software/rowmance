@@ -648,6 +648,8 @@ export interface AppSettings {
   tabCloseFocusBehavior: 'none' | 'previous' | 'next' | 'lastViewed';
   /** Where a newly opened tab is inserted relative to the existing tabs. */
   newTabPosition: 'start' | 'end' | 'before-current' | 'after-current';
+  /** Highlight cells whose date value is today's date, using the accent colour. */
+  highlightTodayDate: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -726,6 +728,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   statusBarHiddenSegments: [],
   tabCloseFocusBehavior: 'next',
   newTabPosition: 'end',
+  highlightTodayDate: false,
 };
 
 // ── Dashboards ───────────────────────────────────────────────────────────────
