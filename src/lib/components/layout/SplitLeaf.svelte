@@ -116,71 +116,73 @@
   {#if hasItems && settingsStore.settings.openItemsLocation === 'top'}
     <TabBar {splitId} />
   {/if}
-  <Panel {panel} {isFocused} {splitId} itemId={focusedItemId} />
+  <div class="content-area">
+    <Panel {panel} {isFocused} {splitId} itemId={focusedItemId} />
 
-  {#if tabDrag.isDragging && canSplitHorizontal}
-    <div
-      class="drop-zone drop-zone--left"
-      class:active={leftZoneHovered}
-      onpointerenter={() => (leftZoneHovered = true)}
-      onpointerleave={() => (leftZoneHovered = false)}
-      onpointerup={() => handleDrop('left')}
-      role="region"
-      aria-label="Drop here to split left"
-    >
-      <span class="drop-zone-label drop-zone-label--vertical">
-        <ArrowIcon direction="left" width={13} height={13} />
-        Split left
-      </span>
-    </div>
+    {#if tabDrag.isDragging && canSplitHorizontal}
+      <div
+        class="drop-zone drop-zone--left"
+        class:active={leftZoneHovered}
+        onpointerenter={() => (leftZoneHovered = true)}
+        onpointerleave={() => (leftZoneHovered = false)}
+        onpointerup={() => handleDrop('left')}
+        role="region"
+        aria-label="Drop here to split left"
+      >
+        <span class="drop-zone-label drop-zone-label--vertical">
+          <ArrowIcon direction="left" width={13} height={13} />
+          Split left
+        </span>
+      </div>
 
-    <div
-      class="drop-zone drop-zone--right"
-      class:active={rightZoneHovered}
-      onpointerenter={() => (rightZoneHovered = true)}
-      onpointerleave={() => (rightZoneHovered = false)}
-      onpointerup={() => handleDrop('right')}
-      role="region"
-      aria-label="Drop here to split right"
-    >
-      <span class="drop-zone-label drop-zone-label--vertical">
-        <ArrowIcon direction="right" width={13} height={13} />
-        Split right
-      </span>
-    </div>
-  {/if}
+      <div
+        class="drop-zone drop-zone--right"
+        class:active={rightZoneHovered}
+        onpointerenter={() => (rightZoneHovered = true)}
+        onpointerleave={() => (rightZoneHovered = false)}
+        onpointerup={() => handleDrop('right')}
+        role="region"
+        aria-label="Drop here to split right"
+      >
+        <span class="drop-zone-label drop-zone-label--vertical">
+          <ArrowIcon direction="right" width={13} height={13} />
+          Split right
+        </span>
+      </div>
+    {/if}
 
-  {#if tabDrag.isDragging && canSplitVertical}
-    <div
-      class="drop-zone drop-zone--top"
-      class:active={topZoneHovered}
-      onpointerenter={() => (topZoneHovered = true)}
-      onpointerleave={() => (topZoneHovered = false)}
-      onpointerup={() => handleDrop('up')}
-      role="region"
-      aria-label="Drop here to split up"
-    >
-      <span class="drop-zone-label">
-        <ArrowIcon direction="up" width={13} height={13} />
-        Split up
-      </span>
-    </div>
+    {#if tabDrag.isDragging && canSplitVertical}
+      <div
+        class="drop-zone drop-zone--top"
+        class:active={topZoneHovered}
+        onpointerenter={() => (topZoneHovered = true)}
+        onpointerleave={() => (topZoneHovered = false)}
+        onpointerup={() => handleDrop('up')}
+        role="region"
+        aria-label="Drop here to split up"
+      >
+        <span class="drop-zone-label">
+          <ArrowIcon direction="up" width={13} height={13} />
+          Split up
+        </span>
+      </div>
 
-    <div
-      class="drop-zone drop-zone--bottom"
-      class:active={bottomZoneHovered}
-      onpointerenter={() => (bottomZoneHovered = true)}
-      onpointerleave={() => (bottomZoneHovered = false)}
-      onpointerup={() => handleDrop('down')}
-      role="region"
-      aria-label="Drop here to split down"
-    >
-      <span class="drop-zone-label">
-        <ArrowIcon direction="down" width={13} height={13} />
-        Split down
-      </span>
-    </div>
-  {/if}
+      <div
+        class="drop-zone drop-zone--bottom"
+        class:active={bottomZoneHovered}
+        onpointerenter={() => (bottomZoneHovered = true)}
+        onpointerleave={() => (bottomZoneHovered = false)}
+        onpointerup={() => handleDrop('down')}
+        role="region"
+        aria-label="Drop here to split down"
+      >
+        <span class="drop-zone-label">
+          <ArrowIcon direction="down" width={13} height={13} />
+          Split down
+        </span>
+      </div>
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -212,6 +214,14 @@
   .split-leaf.drop-target {
     border-color: var(--color-accent);
     box-shadow: inset 0 0 0 1px var(--color-accent);
+  }
+
+  .content-area {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
 
   /* ── Per-split drop zones ─────────────────────────────────────────────────── */
