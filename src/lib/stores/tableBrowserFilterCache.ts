@@ -40,6 +40,7 @@ type SavedFilterState = {
   page?: number;
   sortColumn?: string | null;
   sortDirection?: 'asc' | 'desc';
+  scrollLeft?: number;
 };
 
 export const tableBrowserFilterCache = new Map<string, SavedFilterState>();

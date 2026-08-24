@@ -117,6 +117,13 @@
      */
     initialSortColumn?: string | null;
     initialSortDir?: SortDir;
+    /**
+     * Horizontal scroll position to restore on mount (e.g. after switching
+     * back to this tab, which remounts DataTable) and to report back to the
+     * parent as the user scrolls, so it can be persisted per-tab.
+     */
+    initialScrollLeft?: number;
+    onScrollChange?: (_scrollLeft: number) => void;
   }
 
   // ── Pure helper functions (exported for tests) ────────────────────────────
@@ -228,6 +235,8 @@
     onSort,
     initialSortColumn = null,
     initialSortDir = 'none',
+    initialScrollLeft = 0,
+    onScrollChange,
   }: Props = $props();
 
   // ── Column order (drag-to-reorder) ───────────────────────────────────────
@@ -857,6 +866,19 @@
     ro.observe(tableScrollEl);
     return () => ro.disconnect();
   });
+
+  // Restore the horizontal scroll position on mount (e.g. when switching
+  // back to a tab, which remounts DataTable) and report changes back up
+  // so the parent can persist them per-tab.
+  $effect(() => {
+    if (!tableScrollEl) return;
+    tableScrollEl.scrollLeft = initialScrollLeft;
+  });
+
+  function handleTableScroll(): void {
+    if (!tableScrollEl) return;
+    onScrollChange?.(tableScrollEl.scrollLeft);
+  }
 
   // ── Quick view state ──────────────────────────────────────────────────────
 
@@ -3623,6 +3645,7 @@
     class="table-scroll"
     class:selecting={isDraggingSelection}
     bind:this={tableScrollEl}
+    onscroll={handleTableScroll}
     ondblclick={(e) => {
       if (editable && !readOnly && !(e.target as Element).closest('tr')) onAddRow?.();
     }}

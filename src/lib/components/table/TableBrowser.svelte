@@ -1012,6 +1012,7 @@
       page = saved.page ?? 1;
       sortColumn = saved.sortColumn ?? null;
       sortDirection = saved.sortDirection ?? 'asc';
+      dtScrollLeft = saved.scrollLeft ?? 0;
     } else {
       page = 1;
       filterEditorState = _filter?.trim()
@@ -1021,6 +1022,7 @@
       showLocalSearch = false;
       sortColumn = null;
       sortDirection = 'asc';
+      dtScrollLeft = 0;
     }
     showFilterEditor = false;
     showColumnPicker = false;
@@ -1132,6 +1134,7 @@
       page,
       sortColumn,
       sortDirection,
+      scrollLeft: dtScrollLeft,
     });
     untrack(() => {
       tableBrowserFilterCache.set(key, {
@@ -1140,6 +1143,7 @@
         page: snapshot.page,
         sortColumn: snapshot.sortColumn,
         sortDirection: snapshot.sortDirection,
+        scrollLeft: snapshot.scrollLeft,
       });
     });
   });
@@ -1542,6 +1546,7 @@
 
   let dtPageIndex = $state(0);
   let dtPageInfo = $state<PageInfo | null>(null);
+  let dtScrollLeft = $state(0);
 
   function handleDtPageInfo(info: PageInfo): void {
     dtPageInfo = info;
@@ -2276,6 +2281,10 @@
           onSort={handleSort}
           initialSortColumn={sortColumn}
           initialSortDir={sortColumn ? sortDirection : 'none'}
+          initialScrollLeft={dtScrollLeft}
+          onScrollChange={(scrollLeft) => {
+            dtScrollLeft = scrollLeft;
+          }}
           editable={!connectionReadOnly}
           {hiddenColumns}
           {addRowTrigger}
