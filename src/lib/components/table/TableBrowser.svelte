@@ -76,6 +76,7 @@
   } from '$lib/components/table/FilterEditor.svelte';
   import CsvImportModal from '$lib/components/table/CsvImportModal.svelte';
   import SqlImportModal from '$lib/components/table/SqlImportModal.svelte';
+  import PkFilterModal from '$lib/components/table/PkFilterModal.svelte';
   import SqlPreviewModal from '$lib/components/table/SqlPreviewModal.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
@@ -878,6 +879,28 @@
     }
   }
 
+  function applyPkFilter(values: Record<string, string>): void {
+    const newGroup: FilterGroup = {
+      id: crypto.randomUUID(),
+      conjunction: 'AND',
+      rules: Object.entries(values).map(([column, value]) => ({
+        id: crypto.randomUUID(),
+        column,
+        operator: '=',
+        value,
+      })),
+    };
+    filterEditorState = {
+      mode: 'builder',
+      groupJunction: 'AND',
+      groups: [newGroup],
+      sql: '',
+    };
+    showPkFilterModal = false;
+    page = 1;
+    load();
+  }
+
   let lastQueryMs = $state<number | null>(null);
 
   // ── Dirty state tracking ──────────────────────────────────────────────────
@@ -1112,6 +1135,7 @@
 
   let showCsvImport = $state(false);
   let showSqlImport = $state(false);
+  let showPkFilterModal = $state(false);
   let importSource = $state<'file' | 'clipboard'>('file');
   let addRowTrigger = $state(0);
 
@@ -1600,6 +1624,9 @@
         break;
       case 'TABLE_SEARCH':
         openLocalSearch();
+        break;
+      case 'TABLE_FILTER_BY_PK':
+        if (currentColumns.some((c) => c.isPrimaryKey)) showPkFilterModal = true;
         break;
       case 'PAGE_NEXT':
         nextTablePage();
@@ -2431,6 +2458,14 @@
     onimported={(count) => {
       toast.addToast(`Executed ${count} statement${count !== 1 ? 's' : ''}`, 'success', 3000);
     }}
+  />
+{/if}
+
+{#if showPkFilterModal}
+  <PkFilterModal
+    pkColumnNames={currentColumns.filter((c) => c.isPrimaryKey).map((c) => c.name)}
+    onclose={() => (showPkFilterModal = false)}
+    onapply={applyPkFilter}
   />
 {/if}
 

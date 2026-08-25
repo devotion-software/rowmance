@@ -33,6 +33,7 @@ export type ShortcutAction =
   | 'TABLE_DISCARD_CHANGES'
   | 'TABLE_EDIT_IN_MODAL'
   | 'TABLE_SEARCH'
+  | 'TABLE_FILTER_BY_PK'
   | 'PAGE_NEXT'
   | 'PAGE_PREV'
   | 'COMMAND_PALETTE'
@@ -461,6 +462,16 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     vscode: 'Mod+F',
     jetbrains: 'Mod+F',
     vim: 'Mod+F',
+  },
+  {
+    action: 'TABLE_FILTER_BY_PK',
+    label: 'Filter by Primary Key',
+    group: 'Table View',
+    global: false,
+    location: 'table-view',
+    vscode: 'Mod+G',
+    jetbrains: 'Mod+G',
+    vim: 'g p',
   },
   {
     action: 'PAGE_NEXT',
