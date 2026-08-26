@@ -77,6 +77,7 @@
   import CsvImportModal from '$lib/components/table/CsvImportModal.svelte';
   import SqlImportModal from '$lib/components/table/SqlImportModal.svelte';
   import PkFilterModal from '$lib/components/table/PkFilterModal.svelte';
+  import GoToRowModal from '$lib/components/table/GoToRowModal.svelte';
   import SqlPreviewModal from '$lib/components/table/SqlPreviewModal.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
@@ -857,6 +858,12 @@
     showFilterEditor = true;
   }
 
+  function clearFilters(): void {
+    filterEditorState = emptyFilterState();
+    page = 1;
+    load();
+  }
+
   function handleQuickFilter(colName: string, operator: FilterOperator): void {
     const valueless = operator === 'IS NULL' || operator === 'IS NOT NULL';
     const existingGroups = filterEditorState.mode === 'builder' ? filterEditorState.groups : [];
@@ -1136,6 +1143,8 @@
   let showCsvImport = $state(false);
   let showSqlImport = $state(false);
   let showPkFilterModal = $state(false);
+  let showGoToRowModal = $state(false);
+  let dataTableRef = $state<DataTable | null>(null);
   let importSource = $state<'file' | 'clipboard'>('file');
   let addRowTrigger = $state(0);
 
@@ -1628,6 +1637,12 @@
       case 'TABLE_FILTER_BY_PK':
         if (currentColumns.some((c) => c.isPrimaryKey)) showPkFilterModal = true;
         break;
+      case 'TABLE_GO_TO_ROW':
+        showGoToRowModal = true;
+        break;
+      case 'TABLE_CLEAR_FILTERS':
+        if (filterStateIsActive(filterEditorState)) clearFilters();
+        break;
       case 'PAGE_NEXT':
         nextTablePage();
         break;
@@ -1670,6 +1685,21 @@
     if (dtPageInfo?.pageCount && page !== dtPageInfo.pageCount) {
       page = dtPageInfo.pageCount;
       load();
+    }
+  }
+
+  async function goToAbsoluteRow(rowNumber: number): Promise<void> {
+    const targetPage = Math.floor((rowNumber - 1) / PAGE_SIZE) + 1;
+    const rowIndexInPage = (rowNumber - 1) % PAGE_SIZE;
+    showGoToRowModal = false;
+    if (targetPage !== page) {
+      page = targetPage;
+      await load();
+    }
+    await tick();
+    const found = dataTableRef?.goToRow(rowIndexInPage) ?? false;
+    if (!found) {
+      toast.addToast(`Row ${rowNumber} not found`, 'error', 3000);
     }
   }
 
@@ -2118,11 +2148,7 @@
       </button>
       <button
         class="fsb-clear"
-        onclick={() => {
-          filterEditorState = emptyFilterState();
-          page = 1;
-          load();
-        }}
+        onclick={clearFilters}
         title="Clear filters"
         aria-label="Clear filters">×</button
       >
@@ -2297,6 +2323,7 @@
     {:else if result !== null}
       {#key tableKey}
         <DataTable
+          bind:this={dataTableRef}
           columns={result.columns}
           rows={result.rows}
           totalRows={result.totalRows}
@@ -2466,6 +2493,14 @@
     pkColumnNames={currentColumns.filter((c) => c.isPrimaryKey).map((c) => c.name)}
     onclose={() => (showPkFilterModal = false)}
     onapply={applyPkFilter}
+  />
+{/if}
+
+{#if showGoToRowModal}
+  <GoToRowModal
+    totalRows={result?.totalRows}
+    onclose={() => (showGoToRowModal = false)}
+    onapply={goToAbsoluteRow}
   />
 {/if}
 

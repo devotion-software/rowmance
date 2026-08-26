@@ -34,6 +34,8 @@ export type ShortcutAction =
   | 'TABLE_EDIT_IN_MODAL'
   | 'TABLE_SEARCH'
   | 'TABLE_FILTER_BY_PK'
+  | 'TABLE_GO_TO_ROW'
+  | 'TABLE_CLEAR_FILTERS'
   | 'PAGE_NEXT'
   | 'PAGE_PREV'
   | 'COMMAND_PALETTE'
@@ -472,6 +474,26 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     vscode: 'Mod+G',
     jetbrains: 'Mod+G',
     vim: 'g p',
+  },
+  {
+    action: 'TABLE_GO_TO_ROW',
+    label: 'Go to Row',
+    group: 'Table View',
+    global: false,
+    location: 'table-view',
+    vscode: 'Mod+L',
+    jetbrains: 'Mod+L',
+    vim: 'g n',
+  },
+  {
+    action: 'TABLE_CLEAR_FILTERS',
+    label: 'Clear Filters',
+    group: 'Table View',
+    global: false,
+    location: 'table-view',
+    vscode: 'Mod+Alt+C',
+    jetbrains: 'Mod+Alt+C',
+    vim: 'g x',
   },
   {
     action: 'PAGE_NEXT',

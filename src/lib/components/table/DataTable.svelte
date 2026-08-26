@@ -1974,6 +1974,16 @@
     });
   }
 
+  /** Focuses and scrolls to a row index within the currently loaded page. */
+  export function goToRow(rowIdx: number): boolean {
+    if (rowIdx < 0 || rowIdx >= rows.length) return false;
+    const cell = { row: rowIdx, col: 0 };
+    focusedCell = cell;
+    anchorCell = cell;
+    scrollFocusedCellIntoView(cell);
+    return true;
+  }
+
   // ── Cell formatting ───────────────────────────────────────────────────────
 
   function escapeHtml(s: string): string {
