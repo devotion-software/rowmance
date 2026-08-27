@@ -14,6 +14,7 @@
   import CellEditor from './CellEditor.svelte';
   import CellEditorModal from './CellEditorModal.svelte';
   import CellViewModal from './CellViewModal.svelte';
+  import CompareCellsModal from './CompareCellsModal.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
   import { useShortcuts, keyEventToString } from '$lib/stores/shortcuts.svelte';
   import { executeQuery } from '$lib/tauri/query';
@@ -852,6 +853,14 @@
     dataType: string;
   }
   let viewModalTarget = $state<ViewTarget | null>(null);
+
+  interface CompareCell {
+    label: string;
+    colName: string;
+    dataType: string;
+    value: CellValue;
+  }
+  let compareModalCells = $state<CompareCell[] | null>(null);
   let cellEditorInstance = $state<{ cycle: (_dir: 1 | -1) => void } | null>(null);
   let tableContainerEl = $state<HTMLDivElement | null>(null);
   let tableScrollEl = $state<HTMLDivElement | null>(null);
@@ -1417,6 +1426,11 @@
 
       if (action === 'TABLE_CLONE_ROW') {
         cloneRowFromSelection();
+        return;
+      }
+
+      if (action === 'TABLE_COMPARE_CELLS') {
+        openCompareModal();
         return;
       }
     }
@@ -2726,6 +2740,42 @@
       value: currentValue,
       dataType: col.dataType,
     };
+    dismissContextMenu();
+  }
+
+  function getSelectedCellsDetail(): CompareCell[] {
+    function toCompareCell(r: number, c: number): CompareCell | null {
+      const rowData = pageRows[r];
+      if (!rowData) return null;
+      const rowKey = buildRowKey(rowData, columns, pageOffset + r);
+      const { originalIndex } = visibleColumns[c] ?? {};
+      if (originalIndex === undefined) return null;
+      const col = columns[originalIndex];
+      const value = getPendingValue(rowKey, col.name, rowData[originalIndex]);
+      return { label: `${rowKey} · ${col.name}`, colName: col.name, dataType: col.dataType, value };
+    }
+
+    if (additionalSelectedCells.size > 0) {
+      return getAltSelectedCells()
+        .map(({ row, col }) => toCompareCell(row, col))
+        .filter((c): c is CompareCell => c !== null);
+    }
+    const range = getSelectionRange();
+    if (!range) return [];
+    const { minRow, maxRow, minCol, maxCol } = range;
+    const cells: CompareCell[] = [];
+    for (let r = minRow; r <= maxRow; r++) {
+      for (let c = minCol; c <= maxCol; c++) {
+        const cell = toCompareCell(r, c);
+        if (cell) cells.push(cell);
+      }
+    }
+    return cells;
+  }
+
+  function openCompareModal(): void {
+    if (!selectionIsMultiCell()) return;
+    compareModalCells = getSelectedCellsDetail();
     dismissContextMenu();
   }
 
@@ -4868,6 +4918,7 @@
         >
         {#if contextMenuSnapshotIsMultiCell}
           <CtxItem onclick={() => copySelectionForIn()}>Copy selection for IN</CtxItem>
+          <CtxItem onclick={() => openCompareModal()}>Compare selected cells</CtxItem>
         {/if}
         <CtxSep />
         <CtxItem onclick={() => copyColumnNames()}>
@@ -5097,6 +5148,16 @@
     dataType={viewModalTarget.dataType}
     onClose={() => {
       viewModalTarget = null;
+    }}
+  />
+{/if}
+
+<!-- Compare selected cells (portal, full-screen, readonly) -->
+{#if compareModalCells !== null}
+  <CompareCellsModal
+    cells={compareModalCells}
+    onClose={() => {
+      compareModalCells = null;
     }}
   />
 {/if}

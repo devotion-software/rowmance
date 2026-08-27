@@ -66,6 +66,7 @@ export type ShortcutAction =
   | 'SPLIT_FOCUS_NEXT'
   | 'SPLIT_FOCUS_PREV'
   | 'TABLE_CLONE_ROW'
+  | 'TABLE_COMPARE_CELLS'
   | 'CONNECT_TO_CONNECTION';
 
 export type ShortcutGroup = 'Query Editor' | 'Navigation' | 'Table View' | 'General';
@@ -544,6 +545,16 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     vscode: 'Mod+D',
     jetbrains: 'Mod+D',
     vim: 'y r',
+  },
+  {
+    action: 'TABLE_COMPARE_CELLS',
+    label: 'Compare Selected Cells',
+    group: 'Table View',
+    global: false,
+    location: 'table-view',
+    vscode: 'Mod+Shift+D',
+    jetbrains: 'Mod+Shift+D',
+    vim: 'g m',
   },
   // ── General ──────────────────────────────────────────────────────────────────
   // All general shortcuts are global: handled by AppShell with no focus guard.

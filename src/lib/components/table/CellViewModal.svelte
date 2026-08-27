@@ -4,6 +4,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import Modal from '$lib/components/Modal.svelte';
+  import { looksLikeJson } from '$lib/utils/jsonDiff';
 
   type CellValue = string | number | boolean | null;
 
@@ -23,20 +24,7 @@
   let textValue = $state<string>(untrack(() => (value === null ? '' : String(value))));
   let copied = $state(false);
 
-  function contentLooksLikeJson(v: string): boolean {
-    const t = v.trim();
-    if (!t || (t[0] !== '{' && t[0] !== '[')) return false;
-    try {
-      const parsed = JSON.parse(t);
-      return typeof parsed === 'object' && parsed !== null;
-    } catch {
-      return false;
-    }
-  }
-
-  const showFormatJson = $derived(
-    value !== null && (isJsonType || contentLooksLikeJson(textValue)),
-  );
+  const showFormatJson = $derived(value !== null && (isJsonType || looksLikeJson(textValue)));
 
   const hasInvalidJson = $derived(
     isJsonType &&
