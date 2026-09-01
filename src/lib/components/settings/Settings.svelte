@@ -21,6 +21,7 @@
   import { errorMessage } from '$lib/utils/errors';
   import { useToast } from '$lib/stores/toast.svelte';
   import Modal from '$lib/components/Modal.svelte';
+  import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog';
@@ -29,6 +30,7 @@
   import type { ThemeData } from '$lib/types';
   import CloseIcon from '$lib/components/icons/CloseIcon.svelte';
   import ChevronIcon from '$lib/components/icons/ChevronIcon.svelte';
+  import { BUILTIN_DATABASES, BUILTIN_TABLE_PATTERNS } from '$lib/utils/system-items';
 
   type Section =
     | 'general'
@@ -90,6 +92,8 @@
   let newThemeName = $state('');
   let newThemeBase = $state('light');
   let confirmingDelete = $state(false);
+  let confirmingResetSystemDatabases = $state(false);
+  let confirmingResetSystemTablePatterns = $state(false);
   let appVersion = $state<string | null>(null);
 
   const isCustomTheme = $derived(!BUILTIN_THEMES.includes(settings.theme));
@@ -305,6 +309,20 @@
       toast.addToast(errorMessage(err), 'error', 0);
     }
   }
+
+  function sameItems(a: string[], b: string[]): boolean {
+    if (a.length !== b.length) return false;
+    const sortedA = [...a].sort();
+    const sortedB = [...b].sort();
+    return sortedA.every((v, i) => v === sortedB[i]);
+  }
+
+  const systemDatabasesIsDefault = $derived(
+    sameItems(settings.systemDatabases, BUILTIN_DATABASES),
+  );
+  const systemTablePatternsIsDefault = $derived(
+    sameItems(settings.systemTablePatterns, BUILTIN_TABLE_PATTERNS),
+  );
 
   async function update<K extends keyof AppSettings>(key: K, value: AppSettings[K]) {
     await settingsStore.set(key, value);
@@ -918,6 +936,12 @@
             <span class="label-hint"
               >Databases shown with a wrench icon. Press Enter to add an entry.</span
             >
+            {#if !systemDatabasesIsDefault}
+              <button
+                class="reset-link"
+                onclick={() => (confirmingResetSystemDatabases = true)}>Reset to default</button
+              >
+            {/if}
           </div>
           <div class="tag-list">
             {#each settings.systemDatabases as db}
@@ -959,6 +983,13 @@
               >Tables matching these names are shown with a wrench icon. Matched case-insensitively.
               Press Enter to add an entry.</span
             >
+            {#if !systemTablePatternsIsDefault}
+              <button
+                class="reset-link"
+                onclick={() => (confirmingResetSystemTablePatterns = true)}
+                >Reset to default</button
+              >
+            {/if}
           </div>
           <div class="tag-list">
             {#each settings.systemTablePatterns as pattern}
@@ -1518,6 +1549,36 @@
   </Modal>
 {/if}
 
+{#if confirmingResetSystemDatabases}
+  <ConfirmDialog
+    zindex={300}
+    title="Reset System Databases"
+    message="Reset the system databases list to the default set? Any custom entries you've added or removed will be lost."
+    confirmText="Reset"
+    danger
+    onconfirm={() => {
+      update('systemDatabases', [...BUILTIN_DATABASES]);
+      confirmingResetSystemDatabases = false;
+    }}
+    oncancel={() => (confirmingResetSystemDatabases = false)}
+  />
+{/if}
+
+{#if confirmingResetSystemTablePatterns}
+  <ConfirmDialog
+    zindex={300}
+    title="Reset System Table Patterns"
+    message="Reset the system table patterns list to the default set? Any custom entries you've added or removed will be lost."
+    confirmText="Reset"
+    danger
+    onconfirm={() => {
+      update('systemTablePatterns', [...BUILTIN_TABLE_PATTERNS]);
+      confirmingResetSystemTablePatterns = false;
+    }}
+    oncancel={() => (confirmingResetSystemTablePatterns = false)}
+  />
+{/if}
+
 <style>
   .settings-page {
     display: flex;
@@ -1624,6 +1685,21 @@
   .label-hint {
     font-size: var(--font-size-xs);
     color: var(--color-text-muted);
+  }
+
+  .reset-link {
+    align-self: flex-start;
+    margin-top: var(--spacing-1);
+    padding: 0;
+    border: none;
+    background: none;
+    font-size: var(--font-size-xs);
+    color: var(--color-accent);
+    cursor: pointer;
+  }
+
+  .reset-link:hover {
+    text-decoration: underline;
   }
 
   .setting-input {
