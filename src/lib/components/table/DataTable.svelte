@@ -22,6 +22,8 @@
   import CheckIcon from '$lib/components/icons/CheckIcon.svelte';
   import CloseIcon from '$lib/components/icons/CloseIcon.svelte';
   import ArrowIcon from '$lib/components/icons/ArrowIcon.svelte';
+  import { useConnections } from '$lib/stores/connections.svelte';
+  import { qi as dialectQi, formatSqlValue } from '$lib/utils/dialect';
 
   type CellValue = string | number | boolean | null;
   type SortDir = 'asc' | 'desc' | 'none';
@@ -3450,18 +3452,23 @@
     dismissContextMenu();
   }
 
+  const connectionsStore = useConnections();
+
   function copyAsSql(): void {
     const contextRows = getContextRows();
     const cols = getContextColRange();
     const tbl = tableName ?? 'table_name';
-    const colList = cols.map(({ col }) => `"${col.name}"`).join(', ');
+    // Use the connection's identifier quoting and literals where known (e.g.
+    // backticks for MySQL), falling back to standard double quotes.
+    const dialect = connectionId ? connectionsStore.getById(connectionId)?.dialectInfo : undefined;
+    const q = (name: string) => (dialect ? dialectQi(name, dialect) : `"${name}"`);
+    const lit = (val: CellValue) => (dialect ? formatSqlValue(val, dialect) : sqlEscape(val));
+    const colList = cols.map(({ col }) => q(col.name)).join(', ');
     const statements = contextRows.map(({ row, rowKey }) => {
       const vals = cols
-        .map(({ originalIndex, col }) =>
-          sqlEscape(getPendingValue(rowKey, col.name, row[originalIndex])),
-        )
+        .map(({ originalIndex, col }) => lit(getPendingValue(rowKey, col.name, row[originalIndex])))
         .join(', ');
-      return `INSERT INTO "${tbl}" (${colList}) VALUES (${vals});`;
+      return `INSERT INTO ${q(tbl)} (${colList}) VALUES (${vals});`;
     });
     navigator.clipboard.writeText(statements.join('\n')).catch(() => {});
     dismissContextMenu();
@@ -4687,6 +4694,11 @@
               ? `Copy ${selectedNewRowKeys.size} rows as JSON`
               : 'Copy row as JSON'}
           </CtxItem>
+          <CtxItem onclick={() => copyAsSql()}>
+            {selectedNewRowKeys.size > 1
+              ? `Copy ${selectedNewRowKeys.size} rows as SQL`
+              : 'Copy row as SQL'}
+          </CtxItem>
           <CtxItem onclick={() => copyAsCsv()}>
             {selectedNewRowKeys.size > 1
               ? `Copy ${selectedNewRowKeys.size} rows as CSV`
@@ -4830,6 +4842,11 @@
           {selectedRowKeys.size > 1
             ? `Copy ${selectedRowKeys.size} rows as JSON`
             : 'Copy row as JSON'}
+        </CtxItem>
+        <CtxItem onclick={() => copyAsSql()}>
+          {selectedRowKeys.size > 1
+            ? `Copy ${selectedRowKeys.size} rows as SQL`
+            : 'Copy row as SQL'}
         </CtxItem>
         <CtxItem onclick={() => copyAsCsv()}>
           {selectedRowKeys.size > 1
