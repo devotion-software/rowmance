@@ -7,7 +7,11 @@
   import Fuse from 'fuse.js';
   import { useConnections } from '$lib/stores/connections.svelte';
   import { usePanels } from '$lib/stores/panels.svelte';
-  import { SHORTCUT_DEFINITIONS, type ShortcutAction } from '$lib/stores/shortcuts.svelte';
+  import {
+    SHORTCUT_DEFINITIONS,
+    type ShortcutAction,
+    type ShortcutLocation,
+  } from '$lib/stores/shortcuts.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
   import type { SavedQuery } from '$lib/types';
 
@@ -33,11 +37,22 @@
     | { kind: 'saved_query'; id: string; name: string; sql: string; connectionId: string | null }
     | { kind: 'new_editor'; connectionId: string; connectionName: string };
 
+  // Query editor and table view commands are handled by those tabs, so they do
+  // nothing elsewhere; global commands work from anywhere.
+  const availableLocations = $derived.by<Set<ShortcutLocation>>(() => {
+    const kind = panels.focusedPanel.content.kind;
+    const locations = new Set<ShortcutLocation>(['global']);
+    if (kind === 'query_editor') locations.add('query-editor');
+    if (kind === 'table_browser') locations.add('table-view');
+    return locations;
+  });
+
   const allItems = $derived.by<ResultItem[]>(() => {
     const items: ResultItem[] = [];
 
-    // Actions
+    // Actions — only those that can run where the focused tab is.
     for (const def of SHORTCUT_DEFINITIONS) {
+      if (!availableLocations.has(def.location)) continue;
       items.push({ kind: 'action', action: def.action, label: def.label, shortcut: def.vscode });
     }
 
