@@ -842,6 +842,28 @@ export function usePanels() {
       setSplitState(splitId, { ...state, openItems: state.openItems.slice(0, idx + 1) });
     },
 
+    /** Close every item in a split that has no unsaved changes. */
+    closeSavedItems(splitId: string) {
+      const state = getSplitState(splitId);
+      const isDirty = (item: OpenItem) => {
+        const key = dirtyKeyForContent(item.content, item.id);
+        return key !== null && dirtyItemKeys.has(key);
+      };
+      const toClose = state.openItems.filter((i) => !isDirty(i));
+      if (toClose.length === 0) return;
+      for (const item of toClose) {
+        pushClosed(item, splitId);
+        if (item.content.kind === 'query_editor' && item.content.editorId) {
+          queryEditorCache.delete(item.content.editorId);
+        }
+      }
+      const remaining = state.openItems.filter(isDirty);
+      const focusedItemId = remaining.some((i) => i.id === state.focusedItemId)
+        ? state.focusedItemId
+        : (remaining[0]?.id ?? null);
+      setSplitState(splitId, { ...state, openItems: remaining, focusedItemId });
+    },
+
     /** Close all open items associated with a specific connection. */
     closeItemsForConnection(connectionId: string, { skipDirty = false } = {}) {
       for (const [splitId, state] of splitStates) {

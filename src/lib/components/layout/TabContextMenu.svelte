@@ -184,6 +184,14 @@
       }}>Close other tabs</CtxItem
     >
   {/if}
+  {#if splitItems.length > 1}
+    <CtxItem
+      onclick={() => {
+        onclose();
+        panelStore.closeSavedItems(splitId);
+      }}>Close saved tabs</CtxItem
+    >
+  {/if}
   {#if 'connectionId' in item.content}
     <CtxItem
       onclick={() => {
