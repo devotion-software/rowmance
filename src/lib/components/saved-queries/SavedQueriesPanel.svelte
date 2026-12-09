@@ -19,6 +19,8 @@
   import ContextMenu from '$lib/components/ui/ContextMenu.svelte';
   import CtxItem from '$lib/components/ui/CtxItem.svelte';
   import CtxSep from '$lib/components/ui/CtxSep.svelte';
+  import { save as saveDialog } from '@tauri-apps/plugin-dialog';
+  import { writeTextFile } from '@tauri-apps/plugin-fs';
 
   const connectionStore = useConnections();
   const panelStore = usePanels();
@@ -264,6 +266,27 @@
       toast.addToast(errorMessage(err), 'error', 0);
     }
     await loadSavedQueries();
+  }
+
+  /** Write a saved query's SQL to a .sql file the user picks. */
+  async function handleSavedCtxExport() {
+    if (!savedCtxMenu || savedCtxMenu.kind !== 'query') return;
+    const query = savedQueries.find((q) => q.id === savedCtxMenu?.id);
+    savedCtxMenu = null;
+    if (!query) return;
+    const baseName = query.name.replace(/[\\/:*?"<>|]/g, '_').trim() || 'query';
+    try {
+      const filePath = await saveDialog({
+        defaultPath: `${baseName}.sql`,
+        filters: [{ name: 'SQL', extensions: ['sql'] }],
+      });
+      if (!filePath) return;
+      const sql = query.sql.endsWith('\n') ? query.sql : `${query.sql}\n`;
+      await writeTextFile(filePath, sql);
+      toast.addToast(`Exported "${query.name}"`, 'success', 2000);
+    } catch (err) {
+      toast.addToast(errorMessage(err), 'error', 0);
+    }
   }
 
   function handleSavedCtxDelete() {
@@ -875,6 +898,7 @@
     >
     <CtxItem onclick={handleSavedCtxDuplicate}>Duplicate</CtxItem>
     <CtxItem onclick={() => startRenameQuery(savedCtxMenu!.id, savedCtxMenu!.name)}>Rename</CtxItem>
+    <CtxItem onclick={handleSavedCtxExport}>Export as .sql…</CtxItem>
     <CtxSep />
   {:else if savedCtxMenu?.kind === 'folder'}
     <CtxItem onclick={handleSavedCtxRenameFolder}>Rename</CtxItem>
