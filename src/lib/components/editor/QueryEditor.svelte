@@ -247,11 +247,16 @@
   });
 
   function chartSourceFor(r: QueryResult, tab: number): ChartSourceData {
+    // Name the chart after the saved query (or just "Query"), adding the result
+    // number only when the run returned several result sets.
+    const name = currentSavedQueryName?.trim() || 'Query';
+    const multi = results.length > 1;
     return {
       columns: r.columns as import('$lib/types').ColumnMeta[],
       allRows: r.rows as (string | number | boolean | null)[][],
       selectedRows: [],
-      source: `Query ${tab + 1} results`,
+      source: multi ? `${name} — result ${tab + 1} of ${results.length}` : name,
+      title: multi ? `${name} (${tab + 1})` : name,
       sourceId: chartSourceId,
     };
   }

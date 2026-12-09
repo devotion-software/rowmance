@@ -881,7 +881,7 @@
 
   function getConfig(): SerializedChartConfig {
     const rawSource = sourceData?.source?.split(' — ')[0] ?? '';
-    const title = rawSource.split('.').pop() ?? rawSource;
+    const title = sourceData?.title ?? rawSource.split('.').pop() ?? rawSource;
     return { title, chartType, xColumn, yColumn, y2Column, colorColumn, sizeColumn, useSelectedOnly, bins };
   }
 

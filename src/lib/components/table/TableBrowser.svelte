@@ -167,6 +167,7 @@
         allRows: r.rows as (string | number | boolean | null)[][],
         selectedRows: selRows,
         source: `${table} — ${database}`,
+        title: table,
         sourceId: itemId,
       }),
     );
