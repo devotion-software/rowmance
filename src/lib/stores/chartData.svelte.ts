@@ -1,4 +1,7 @@
 import type { ColumnMeta } from '$lib/types';
+import { executeQuery, executeMultiQuery } from '$lib/tauri/query';
+import { isMutatingStatement } from '$lib/utils/sql';
+import { errorMessage } from '$lib/utils/errors';
 
 type CellValue = string | number | boolean | null;
 
@@ -46,6 +49,8 @@ const MAX_SOURCES = 20;
 let sources = $state<Record<string, ChartSourceData>>({});
 let currentId = $state<string | null>(null);
 let configs = $state<Record<string, ChartConfig>>({});
+let refreshing = $state<Record<string, boolean>>({});
+let refreshErrors = $state<Record<string, string>>({});
 
 function setSource(data: ChartSourceData) {
   const next = { ...sources };
@@ -93,6 +98,64 @@ export function useChartData() {
     },
     setConfig(key: string, config: ChartConfig) {
       configs = { ...configs, [key]: config };
+    },
+
+    isRefreshing(sourceId: string): boolean {
+      return refreshing[sourceId] ?? false;
+    },
+    refreshError(sourceId: string): string | null {
+      return refreshErrors[sourceId] ?? null;
+    },
+    canRefresh(sourceId: string): boolean {
+      const spec = sources[sourceId]?.query;
+      return !!spec && !isMutatingStatement(spec.sql);
+    },
+    /** Re-run a source's SQL and replace its rows with the fresh ones. */
+    async refresh(sourceId: string): Promise<void> {
+      const src = sources[sourceId];
+      const spec = src?.query;
+      if (!spec || refreshing[sourceId] || isMutatingStatement(spec.sql)) return;
+      refreshing = { ...refreshing, [sourceId]: true };
+      const { [sourceId]: _old, ...otherErrors } = refreshErrors;
+      refreshErrors = otherErrors;
+      try {
+        let rows: CellValue[][] | null = null;
+        let error: string | null = null;
+        if (spec.page !== undefined && spec.pageSize !== undefined) {
+          const r = await executeQuery(
+            spec.connectionId,
+            spec.sql,
+            spec.page,
+            spec.pageSize,
+            spec.database,
+            spec.instanceDb,
+          );
+          if (r.error) error = r.error;
+          else rows = r.rows as CellValue[][];
+        } else {
+          const results = await executeMultiQuery(
+            spec.connectionId,
+            spec.sql,
+            spec.database,
+            spec.instanceDb,
+            spec.sessionId,
+          );
+          const r = results.find((x) => x.error || x.columns.length > 0) ?? results[0];
+          if (!r) error = 'The query returned no results';
+          else if (r.error) error = r.error;
+          else rows = r.rows as CellValue[][];
+        }
+        const latest = sources[sourceId];
+        if (rows && latest) {
+          // Selected rows refer to the old data, so drop them.
+          sources = { ...sources, [sourceId]: { ...latest, allRows: rows, selectedRows: [] } };
+        }
+        if (error) refreshErrors = { ...refreshErrors, [sourceId]: error };
+      } catch (err) {
+        refreshErrors = { ...refreshErrors, [sourceId]: errorMessage(err) };
+      } finally {
+        refreshing = { ...refreshing, [sourceId]: false };
+      }
     },
   };
 }

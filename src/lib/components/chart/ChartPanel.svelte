@@ -947,6 +947,21 @@
             <span>Selected only ({selectedRows.length})</span>
           </label>
         {/if}
+        {#if chartStore.canRefresh(sourceData.sourceId)}
+          {@const isRefreshing = chartStore.isRefreshing(sourceData.sourceId)}
+          <button
+            class="icon-btn"
+            class:spinning={isRefreshing}
+            title="Refresh data"
+            aria-label="Refresh chart data"
+            disabled={isRefreshing}
+            onclick={() => chartStore.refresh(sourceData.sourceId)}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10" /><polyline points="1 20 1 14 7 14" /><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+            </svg>
+          </button>
+        {/if}
         {#if sourceData.query?.sql}
           <button
             class="icon-btn"
@@ -969,6 +984,12 @@
         {/if}
       </div>
     </div>
+
+    {#if chartStore.refreshError(sourceData.sourceId)}
+      <div class="refresh-error" role="alert">
+        Couldn't refresh: {chartStore.refreshError(sourceData.sourceId)}
+      </div>
+    {/if}
 
     {#if showSql && sourceData.query?.sql}
       <div class="sql-section">
@@ -1132,6 +1153,30 @@
   .icon-btn:hover {
     background: var(--color-bg-hover);
     color: var(--color-text-primary);
+  }
+
+  .icon-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .icon-btn.spinning svg {
+    animation: chart-refresh-spin 0.8s linear infinite;
+  }
+
+  @keyframes chart-refresh-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .refresh-error {
+    flex-shrink: 0;
+    padding: var(--spacing-1) var(--spacing-2);
+    border-bottom: 1px solid var(--color-border);
+    font-size: var(--font-size-xs);
+    color: var(--color-danger, #ef4444);
+    word-break: break-word;
   }
 
   .icon-btn.active {
