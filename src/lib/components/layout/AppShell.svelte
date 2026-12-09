@@ -471,6 +471,16 @@
     return () => document.removeEventListener('open-right-panel', onOpenPanel);
   });
 
+  $effect(() => {
+    function onClose() {
+      if (!rightVisible) return;
+      rightVisible = false;
+      settingsStore.set('rightSidebarVisible', false);
+    }
+    document.addEventListener('close-right-sidebar', onClose);
+    return () => document.removeEventListener('close-right-sidebar', onClose);
+  });
+
   function handleShortcutAction(e: Event) {
     const action = (e as CustomEvent<{ action: string }>).detail.action;
     if (action === 'TOGGLE_LEFT_SIDEBAR') toggleLeftSidebar();

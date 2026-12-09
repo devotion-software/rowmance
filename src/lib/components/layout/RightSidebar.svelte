@@ -1404,6 +1404,8 @@
           compact
           onOpenAsTab={(config: SerializedChartConfig, sourceId: string) => {
             panelStore.openInFocused({ kind: 'chart', sourceId, initialConfig: config });
+            // The tab shows the same chart full size, so get the sidebar out of the way.
+            document.dispatchEvent(new CustomEvent('close-right-sidebar'));
           }}
         />
       </div>
