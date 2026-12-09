@@ -720,7 +720,7 @@
                       aria-label="Operator"
                       size="xs"
                       mono
-                      style="width:100px; flex-shrink:0"
+                      style="width:116px; flex-shrink:0"
                       searchable
                     />
 
