@@ -615,6 +615,32 @@ export function usePanels() {
       });
     },
 
+    /**
+     * Open a copy of an open item right after it in the same split and focus it.
+     * `content` is the content for the copy (e.g. with the editor's current SQL).
+     */
+    duplicateItem(itemId: string, content: PanelKind) {
+      if (content.kind === 'empty') return;
+      const splitId = findSplitForItem(itemId);
+      if (!splitId) return;
+      if (content.kind === 'query_editor') {
+        content = { ...content, editorId: createId() };
+      }
+      const state = getSplitState(splitId);
+      const idx = state.openItems.findIndex((i) => i.id === itemId);
+      const newItem: OpenItem = { id: createId(), content, lastViewedAt: Date.now() };
+      setSplitState(splitId, {
+        ...state,
+        openItems: [
+          ...state.openItems.slice(0, idx + 1),
+          newItem,
+          ...state.openItems.slice(idx + 1),
+        ],
+        focusedItemId: newItem.id,
+      });
+      focusedSplitIdState = splitId;
+    },
+
     /** Like openInFocused but targets a specific split. */
     openInSplit(content: PanelKind, splitId: string) {
       if (content.kind === 'query_editor' && !content.editorId) {
