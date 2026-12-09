@@ -54,7 +54,8 @@
   import { formatSqlText } from '$lib/utils/sqlFormat';
   import { buildDiagnosticsFromErrors } from '$lib/utils/sqlErrorHighlight';
   import type { QueryResult, ForeignKeyInfo, VirtualRelation } from '$lib/types';
-  import { executeMultiQuery, explainQuery } from '$lib/tauri/query';
+  import { executeMultiQuery, explainQuery, cancelQueryRun } from '$lib/tauri/query';
+  import { useToast } from '$lib/stores/toast.svelte';
   import { listen } from '@tauri-apps/api/event';
   import { usePanels } from '$lib/stores/panels.svelte';
   import { useConnections } from '$lib/stores/connections.svelte';
@@ -202,7 +203,7 @@
         connectionId,
         `SELECT ${vars.join(', ')}`,
         selectedDatabase || null,
-        editorId,
+        null,
         undefined,
         'system',
       );
@@ -1608,6 +1609,75 @@
     pendingDestructiveConfirm = null;
   }
 
+  const toast = useToast();
+
+  // ── Running and stopping queries ──────────────────────────────────────────
+
+  class RunCancelled extends Error {}
+
+  /** The id of the user query currently running, or null. Cleared by Stop. */
+  let activeRunId = $state<string | null>(null);
+
+  /**
+   * Run user SQL tagged with a run id, so Stop can cancel it on the server.
+   * Throws RunCancelled when the run was stopped, so callers drop its result.
+   */
+  async function executeUserSql(sql: string): Promise<QueryResult[]> {
+    const runId = crypto.randomUUID();
+    activeRunId = runId;
+    try {
+      const res = await executeMultiQuery(
+        connectionId,
+        sql,
+        selectedDatabase || null,
+        null,
+        undefined,
+        'user',
+        runId,
+      );
+      if (activeRunId !== runId) throw new RunCancelled();
+      return res;
+    } catch (err) {
+      if (activeRunId !== runId) throw new RunCancelled();
+      throw err;
+    } finally {
+      if (activeRunId === runId) activeRunId = null;
+    }
+  }
+
+  /**
+   * Stop the running query: cancel it on the server where the database supports
+   * it (MySQL/MariaDB, Postgres), and in any case stop waiting for its result.
+   */
+  async function stopQuery(): Promise<void> {
+    const runId = activeRunId;
+    if (!runId) return;
+    activeRunId = null;
+    isRunning = false;
+    results = [
+      {
+        queryId: '',
+        columns: [],
+        rows: [],
+        totalRows: null,
+        durationUs: 0,
+        affectedRows: null,
+        error: 'Query stopped.',
+      },
+    ];
+    const cancelled = await cancelQueryRun(connectionId, runId).catch(() => 0);
+    if (cancelled === 0) {
+      toast.addToast('Stopped waiting for the query. It may still finish on the server.', 'info');
+    }
+  }
+
+  function handleStopKeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || !activeRunId || e.defaultPrevented) return;
+    if (!editorPanelEl?.contains(document.activeElement)) return;
+    e.preventDefault();
+    stopQuery();
+  }
+
   async function runQuery(): Promise<void> {
     const query = sqlText.trim();
     if (!query || isRunning) return;
@@ -1618,14 +1688,7 @@
     executedStatements = statements;
     executedSql = query;
     try {
-      results = await executeMultiQuery(
-        connectionId,
-        stripLineComments(query),
-        selectedDatabase || null,
-        editorId,
-        undefined,
-        'user',
-      );
+      results = await executeUserSql(stripLineComments(query));
       if (connections.isTransactionActive(connectionId))
         connections.addTxQuery(connectionId, query);
       recording.add(query, connectionId, selectedDatabase || null);
@@ -1653,6 +1716,7 @@
         await saveQuery();
       }
     } catch (err) {
+      if (err instanceof RunCancelled) return;
       results = [
         {
           queryId: '',
@@ -1665,7 +1729,8 @@
         },
       ];
     } finally {
-      isRunning = false;
+      // A stopped run finishing late must not end a newer run's "running" state.
+      if (!activeRunId) isRunning = false;
     }
   }
 
@@ -1683,14 +1748,7 @@
     executedStatements = statements;
     executedSql = query;
     try {
-      results = await executeMultiQuery(
-        connectionId,
-        stripLineComments(query),
-        selectedDatabase || null,
-        editorId,
-        undefined,
-        'user',
-      );
+      results = await executeUserSql(stripLineComments(query));
       if (connections.isTransactionActive(connectionId))
         connections.addTxQuery(connectionId, query);
       recording.add(query, connectionId, selectedDatabase || null);
@@ -1718,6 +1776,7 @@
         await saveQuery();
       }
     } catch (err) {
+      if (err instanceof RunCancelled) return;
       results = [
         {
           queryId: '',
@@ -1730,7 +1789,8 @@
         },
       ];
     } finally {
-      isRunning = false;
+      // A stopped run finishing late must not end a newer run's "running" state.
+      if (!activeRunId) isRunning = false;
     }
   }
 
@@ -1745,14 +1805,7 @@
     executedStatements = [stmt];
     executedSql = stmt;
     try {
-      results = await executeMultiQuery(
-        connectionId,
-        stripLineComments(stmt),
-        selectedDatabase || null,
-        editorId,
-        undefined,
-        'user',
-      );
+      results = await executeUserSql(stripLineComments(stmt));
       if (connections.isTransactionActive(connectionId)) connections.addTxQuery(connectionId, stmt);
       recording.add(stmt, connectionId, selectedDatabase || null);
       if (revertStore.isRevertingConnection(connectionId) && isMutatingStatement(stmt)) {
@@ -1776,6 +1829,7 @@
         await saveQuery();
       }
     } catch (err) {
+      if (err instanceof RunCancelled) return;
       results = [
         {
           queryId: '',
@@ -1788,7 +1842,8 @@
         },
       ];
     } finally {
-      isRunning = false;
+      // A stopped run finishing late must not end a newer run's "running" state.
+      if (!activeRunId) isRunning = false;
     }
   }
 
@@ -2104,6 +2159,8 @@
   });
 </script>
 
+<svelte:window onkeydowncapture={handleStopKeydown} />
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="query-editor-panel"
@@ -2114,15 +2171,26 @@
 >
   <div class="toolbar" bind:this={toolbarEl}>
     <div class="toolbar-leading" bind:this={toolbarLeadingEl}>
-      <button
-        class="run-button"
-        onclick={runQuery}
-        disabled={isRunning}
-        title="Run query (Cmd+Enter)"
-        aria-label="Run query"
-      >
-        ▶
-      </button>
+      {#if activeRunId}
+        <button
+          class="run-button run-button--stop"
+          onclick={stopQuery}
+          title="Stop query (Esc)"
+          aria-label="Stop query"
+        >
+          ■
+        </button>
+      {:else}
+        <button
+          class="run-button"
+          onclick={runQuery}
+          disabled={isRunning}
+          title="Run query (Cmd+Enter)"
+          aria-label="Run query"
+        >
+          ▶
+        </button>
+      {/if}
 
       <span class="connection-badge" title={connectionName}>
         {connectionName}
@@ -2765,6 +2833,15 @@
     cursor: pointer;
     transition: background var(--transition-fast);
     flex-shrink: 0;
+  }
+
+  .run-button--stop {
+    background: var(--color-danger);
+  }
+
+  .run-button--stop:hover {
+    background: var(--color-danger);
+    filter: brightness(1.1);
   }
 
   .run-button:hover:not(:disabled) {

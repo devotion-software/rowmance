@@ -491,11 +491,31 @@ pub async fn query_execute_multi(
     instance_db: Option<String>,
     session_id: Option<String>,
     source: String,
+    run_id: Option<String>,
 ) -> Result<Vec<QueryResult>, AppError> {
     let statements = split_statements(&sql);
     if statements.is_empty() {
         return Ok(vec![]);
     }
+
+    // With a run id (and an engine that can cancel), each statement carries a
+    // trailing comment naming the run, so `query_cancel_run` can find it on the
+    // server. History still records the statement as written.
+    let run_tag = run_id
+        .filter(|id| is_valid_run_id(id))
+        .filter(|_| {
+            connections
+                .get_engine(&connection_id)
+                .map(|e| e.supports_cancel())
+                .unwrap_or(false)
+        })
+        .map(|id| format!("\n/* rowmance-run:{id} */"));
+    let tagged = |stmt: &str| -> String {
+        match &run_tag {
+            Some(tag) => format!("{stmt}{tag}"),
+            None => stmt.to_string(),
+        }
+    };
 
     let mut results: Vec<QueryResult> = Vec::new();
 
@@ -506,7 +526,7 @@ pub async fn query_execute_multi(
         for stmt in &statements {
             let query_id = uuid::Uuid::new_v4().to_string();
             let start = std::time::Instant::now();
-            let engine_result = guard.execute(stmt, 10_000, 0).await;
+            let engine_result = guard.execute(&tagged(stmt), 10_000, 0).await;
             let exec_result = engine_result_to_execute_result(engine_result);
             let duration_us = start.elapsed().as_micros() as u64;
             push_result(
@@ -540,7 +560,7 @@ pub async fn query_execute_multi(
             for stmt in &statements {
                 let query_id = uuid::Uuid::new_v4().to_string();
                 let start = std::time::Instant::now();
-                let engine_result = guard.execute(stmt, 10_000, 0).await;
+                let engine_result = guard.execute(&tagged(stmt), 10_000, 0).await;
                 let exec_result = engine_result_to_execute_result(engine_result);
                 let duration_us = start.elapsed().as_micros() as u64;
                 push_result(
@@ -569,7 +589,13 @@ pub async fn query_execute_multi(
         let query_id = uuid::Uuid::new_v4().to_string();
         let t = std::time::Instant::now();
         let exec_result = engine
-            .execute(stmt, database.as_deref(), instance_db.as_deref(), 10_000, 0)
+            .execute(
+                &tagged(stmt),
+                database.as_deref(),
+                instance_db.as_deref(),
+                10_000,
+                0,
+            )
             .await;
         let execution_us = t.elapsed().as_micros() as u64;
         #[cfg(debug_assertions)]
@@ -1271,4 +1297,33 @@ mod tests {
             "SELECT * FROM users LIMIT 10000 OFFSET 0"
         );
     }
+}
+
+fn is_valid_run_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// Cancel the statements of a `query_execute_multi` run (identified by its
+/// `run_id`) on the server. Returns how many running statements were cancelled;
+/// 0 when none were found or the engine can't cancel (the caller then just
+/// stops waiting for the result).
+#[tauri::command]
+pub async fn query_cancel_run(
+    connections: State<'_, Arc<ConnectionManager>>,
+    connection_id: String,
+    run_id: String,
+) -> Result<u64, AppError> {
+    if !is_valid_run_id(&run_id) {
+        return Err(AppError::new(
+            "INVALID_ARGUMENT",
+            "Invalid run id".to_string(),
+        ));
+    }
+    let engine = connections
+        .get_engine(&connection_id)
+        .map_err(AppError::from)?;
+    engine
+        .cancel_tagged(&run_id)
+        .await
+        .map_err(|e| AppError::new("QUERY_ERROR", e.to_string()))
 }

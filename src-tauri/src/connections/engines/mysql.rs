@@ -27,6 +27,29 @@ pub struct MySqlEngine {
 
 #[async_trait]
 impl DatabaseEngine for MySqlEngine {
+    fn supports_cancel(&self) -> bool {
+        true
+    }
+
+    async fn cancel_tagged(&self, run_id: &str) -> Result<u64, RowmanceError> {
+        use sqlx::ConnectOptions;
+        // A fresh connection, so a pool busy with the running query can't block the cancel.
+        let mut conn = (*self.pool.connect_options()).clone().connect().await?;
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT CAST(ID AS SIGNED) FROM information_schema.PROCESSLIST \
+             WHERE INFO LIKE ? AND ID <> CONNECTION_ID()",
+        )
+        .bind(format!("%rowmance-run:{run_id}%"))
+        .fetch_all(&mut conn)
+        .await?;
+        for id in &ids {
+            sqlx::query(&format!("KILL QUERY {id}"))
+                .execute(&mut conn)
+                .await?;
+        }
+        Ok(ids.len() as u64)
+    }
+
     fn quote(&self, ident: &str) -> String {
         format!("`{}`", ident.replace('`', "``"))
     }

@@ -100,6 +100,18 @@ pub trait DatabaseEngine: Send + Sync {
         offset: u32,
     ) -> Result<EngineQueryResult, RowmanceError>;
 
+    /// Whether `cancel_tagged` can stop a running statement on the server.
+    fn supports_cancel(&self) -> bool {
+        false
+    }
+
+    /// Cancel running statements whose text contains the run tag
+    /// `rowmance-run:<run_id>` (appended as a comment by `query_execute_multi`).
+    /// Returns how many were cancelled.
+    async fn cancel_tagged(&self, _run_id: &str) -> Result<u64, RowmanceError> {
+        Ok(0)
+    }
+
     /// Execute a DDL statement (CREATE, ALTER, DROP). Uses text-batch protocol
     /// where required (SQL Server) so transaction control words are not rejected.
     async fn execute_ddl(&self, sql: &str) -> Result<(), RowmanceError>;

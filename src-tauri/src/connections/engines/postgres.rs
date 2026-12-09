@@ -26,6 +26,24 @@ pub struct PostgresEngine {
 
 #[async_trait]
 impl DatabaseEngine for PostgresEngine {
+    fn supports_cancel(&self) -> bool {
+        true
+    }
+
+    async fn cancel_tagged(&self, run_id: &str) -> Result<u64, RowmanceError> {
+        use sqlx::ConnectOptions;
+        // A fresh connection, so a pool busy with the running query can't block the cancel.
+        let mut conn = (*self.pool.connect_options()).clone().connect().await?;
+        let cancelled: Vec<bool> = sqlx::query_scalar(
+            "SELECT pg_cancel_backend(pid) FROM pg_stat_activity \
+             WHERE query LIKE $1 AND pid <> pg_backend_pid()",
+        )
+        .bind(format!("%rowmance-run:{run_id}%"))
+        .fetch_all(&mut conn)
+        .await?;
+        Ok(cancelled.iter().filter(|c| **c).count() as u64)
+    }
+
     fn quote(&self, ident: &str) -> String {
         format!("\"{}\"", ident.replace('"', "\"\""))
     }
