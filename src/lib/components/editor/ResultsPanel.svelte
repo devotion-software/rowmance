@@ -3,7 +3,9 @@
   import type { QueryResult } from '$lib/types';
   import type { ColumnMeta } from '$lib/types';
   import Loader from '$lib/components/ui/Loader.svelte';
-  import DataTable from '$lib/components/table/DataTable.svelte';
+  import DataTable, { type PageInfo } from '$lib/components/table/DataTable.svelte';
+  import ChevronIcon from '$lib/components/icons/ChevronIcon.svelte';
+  import ChevronDoubleIcon from '$lib/components/icons/ChevronDoubleIcon.svelte';
   import ColumnPicker from '$lib/components/table/ColumnPicker.svelte';
   import {
     exportResultToFile,
@@ -272,6 +274,17 @@
   });
 
   let currentColumns = $derived<ColumnMeta[]>(result?.columns ?? []);
+
+  // ── Pagination ────────────────────────────────────────────────────────────
+  // DataTable shows rows a page at a time; these drive the page controls.
+
+  let pageIndex = $state(0);
+  let pageInfo = $state<PageInfo | null>(null);
+
+  function goToPage(index: number): void {
+    const last = (pageInfo?.pageCount ?? 1) - 1;
+    pageIndex = Math.max(0, Math.min(index, last));
+  }
 
   // ── Reset effects ─────────────────────────────────────────────────────────
 
@@ -702,6 +715,53 @@
           </button>
         {/if}
         <div class="toolbar-spacer"></div>
+        {#if pageInfo && pageInfo.pageCount !== null && pageInfo.pageCount > 1}
+          <span class="row-range">
+            {(pageInfo.pageOffset + 1).toLocaleString()}–{(
+              pageInfo.pageOffset + pageInfo.pageRowsLength
+            ).toLocaleString()}
+            of {(pageInfo.processedRowsLength ?? 0).toLocaleString()}
+          </span>
+          <div class="page-nav-group">
+            {#if pageInfo.pageCount > 2}
+              <button
+                class="page-nav-btn"
+                onclick={() => goToPage(0)}
+                disabled={pageIndex === 0}
+                aria-label="First page"
+              >
+                <ChevronDoubleIcon direction="left" width={12} height={12} />
+              </button>
+            {/if}
+            <button
+              class="page-nav-btn"
+              class:page-nav-btn--bordered={pageInfo.pageCount > 2}
+              onclick={() => goToPage(pageIndex - 1)}
+              disabled={pageIndex === 0}
+              aria-label="Previous page"
+            >
+              <ChevronIcon direction="left" width={12} height={12} />
+            </button>
+            <button
+              class="page-nav-btn page-nav-btn--bordered"
+              onclick={() => goToPage(pageIndex + 1)}
+              disabled={pageIndex >= pageInfo.pageCount - 1}
+              aria-label="Next page"
+            >
+              <ChevronIcon direction="right" width={12} height={12} />
+            </button>
+            {#if pageInfo.pageCount > 2}
+              <button
+                class="page-nav-btn page-nav-btn--bordered"
+                onclick={() => goToPage(pageInfo!.pageCount! - 1)}
+                disabled={pageIndex >= pageInfo.pageCount - 1}
+                aria-label="Last page"
+              >
+                <ChevronDoubleIcon direction="right" width={12} height={12} />
+              </button>
+            {/if}
+          </div>
+        {/if}
         {#if pendingCount > 0}
           <span class="pending-label">{pendingCount} pending</span>
           {#if canSave}
@@ -734,6 +794,11 @@
           <DataTable
             columns={result.columns}
             rows={displayRows}
+            totalRows={displayRows.length}
+            bind:pageIndex
+            onPageInfo={(info) => {
+              pageInfo = info;
+            }}
             editable={canEdit}
             {hiddenColumns}
             {addRowTrigger}
@@ -1324,6 +1389,50 @@
 
   .toolbar-spacer {
     flex: 1;
+  }
+
+  .row-range {
+    font-size: var(--font-size-xs);
+    color: var(--color-text-secondary);
+    font-family: var(--font-family-mono);
+    white-space: nowrap;
+  }
+
+  .page-nav-group {
+    display: flex;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .page-nav-btn {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    background: var(--color-bg-tertiary);
+    color: var(--color-text-muted);
+    cursor: pointer;
+    transition:
+      background var(--transition-fast),
+      color var(--transition-fast);
+  }
+
+  .page-nav-btn--bordered {
+    border-left: 1px solid var(--color-border);
+  }
+
+  .page-nav-btn:hover:not(:disabled) {
+    background: var(--color-bg-hover);
+    color: var(--color-text-primary);
+  }
+
+  .page-nav-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
   }
 
   .pending-label {
