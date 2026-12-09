@@ -1841,7 +1841,7 @@
         if (rowData) {
           const rowKey = buildRowKey(rowData, columns, pageOffset + row);
           const cellValue = getPendingValue(rowKey, colMeta.name, rowData[originalIndex]);
-          if (cellValue !== null) {
+          if (cellValue !== null && cellValue !== '') {
             const rowContext = Object.fromEntries(
               columns.map((c, i) => [c.name, getPendingValue(rowKey, c.name, rowData[i])]),
             );
@@ -1862,7 +1862,7 @@
         if (rowData) {
           const rowKey = buildRowKey(rowData, columns, pageOffset + row);
           const cellValue = getPendingValue(rowKey, colMeta.name, rowData[originalIndex]);
-          if (cellValue !== null) {
+          if (cellValue !== null && cellValue !== '') {
             const rowContext = Object.fromEntries(
               columns.map((c, i) => [c.name, getPendingValue(rowKey, c.name, rowData[i])]),
             );
@@ -4155,7 +4155,7 @@
               {@const isToday =
                 settings.highlightTodayDate && isTodayValue(cellValue, col.dataType)}
               {@const isFkNavigable =
-                col.isForeignKey && cellValue !== null && !!onForeignKeyClick
+                col.isForeignKey && cellValue !== null && cellValue !== '' && !!onForeignKeyClick
                   ? isForeignKeyNavigable
                     ? isForeignKeyNavigable(
                         col.name,
