@@ -6,6 +6,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import Modal from '$lib/components/Modal.svelte';
+  import { effectiveAiContextLevel } from '$lib/ai/contextLevel';
   import AiQueryCheckWarning from '$lib/components/ai/AiQueryCheckWarning.svelte';
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
@@ -73,7 +74,7 @@
     model: settingsStore.settings.aiModel,
     apiKey: settingsStore.settings.aiApiKey,
     baseUrl: settingsStore.settings.aiBaseUrl,
-    contextLevel: settingsStore.settings.aiContextLevel,
+    contextLevel: effectiveAiContextLevel(settingsStore.settings, props.connectionId),
     dataSampleRows: settingsStore.settings.aiDataSampleRows,
   });
 

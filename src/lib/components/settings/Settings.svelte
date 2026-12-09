@@ -14,11 +14,18 @@
   import { useTags } from '$lib/stores/tags.svelte';
   import { useDashboards } from '$lib/stores/dashboards.svelte';
   import { useShortcuts } from '$lib/stores/shortcuts.svelte';
+  import { useConnections } from '$lib/stores/connections.svelte';
   import KeyboardShortcuts from '$lib/components/settings/KeyboardShortcuts.svelte';
   import ThemeEditor from '$lib/components/settings/ThemeEditor.svelte';
   import * as themesApi from '$lib/tauri/themes';
   import * as savedQueriesApi from '$lib/tauri/saved_queries';
-  import { DEFAULT_SETTINGS, type AppSettings, type ThemeMeta, type SoftDeleteConditionType } from '$lib/types';
+  import {
+    DEFAULT_SETTINGS,
+    type AiContextLevel,
+    type AppSettings,
+    type ThemeMeta,
+    type SoftDeleteConditionType,
+  } from '$lib/types';
   import { errorMessage } from '$lib/utils/errors';
   import { useToast } from '$lib/stores/toast.svelte';
   import Modal from '$lib/components/Modal.svelte';
@@ -46,6 +53,28 @@
 
   const tagsStore = useTags();
   const shortcutsStore = useShortcuts();
+  const connectionsStore = useConnections();
+
+  const AI_CONTEXT_OPTIONS = [
+    { value: 'none', label: 'None' },
+    { value: 'structure', label: 'Structure only' },
+    { value: 'structure_and_data', label: 'Structure + sample data' },
+  ];
+
+  // Saved connections that don't have a context-level override yet.
+  const overrideConnectionOptions = $derived(
+    connectionsStore.profiles
+      .filter((p) => !p.unsaved && !(p.id in (settings.aiContextLevelOverrides ?? {})))
+      .map((p) => ({ value: p.id, label: p.name })),
+  );
+
+  /** Set (or with null, remove) a connection's AI context level override. */
+  function setContextOverride(connectionId: string, level: AiContextLevel | null) {
+    const next = { ...(settings.aiContextLevelOverrides ?? {}) };
+    if (level) next[connectionId] = level;
+    else delete next[connectionId];
+    update('aiContextLevelOverrides', next);
+  }
   let newTagName = $state('');
   let newTagColor = $state('#4f46e5');
 
@@ -109,6 +138,7 @@
       'aiModel',
       'aiContextLevel',
       'aiDataSampleRows',
+      'aiContextLevelOverrides',
       'aiWarnNoContext',
       'aiWarnCheckQueries',
     ],
@@ -1701,7 +1731,52 @@
             />
           </div>
 
-          {#if settings.aiContextLevel === 'structure_and_data'}
+          <div class="setting-row setting-row--stacked">
+            <div class="setting-label">
+              <span class="label-text">Per-connection Context Level</span>
+              <span class="label-hint"
+                >Use a different context level for specific connections, e.g. "None" for
+                production</span
+              >
+            </div>
+            {#each Object.entries(settings.aiContextLevelOverrides ?? {}) as [connId, level] (connId)}
+              <div class="override-row">
+                <span class="override-name"
+                  >{connectionsStore.getById(connId)?.name ?? 'Deleted connection'}</span
+                >
+                <Select
+                  value={level}
+                  options={AI_CONTEXT_OPTIONS}
+                  onchange={(v) => setContextOverride(connId, v as AiContextLevel)}
+                  size="sm"
+                />
+                <button
+                  class="override-remove"
+                  onclick={() => setContextOverride(connId, null)}
+                  aria-label="Remove override"
+                  title="Remove override">×</button
+                >
+              </div>
+            {/each}
+            {#if overrideConnectionOptions.length > 0}
+              <div class="override-row">
+                <Select
+                  value=""
+                  options={[
+                    { value: '', label: 'Add a connection…' },
+                    ...overrideConnectionOptions,
+                  ]}
+                  onchange={(v) => {
+                    if (v) setContextOverride(v as string, settings.aiContextLevel);
+                  }}
+                  size="sm"
+                  searchable
+                />
+              </div>
+            {/if}
+          </div>
+
+          {#if settings.aiContextLevel === 'structure_and_data' || Object.values(settings.aiContextLevelOverrides ?? {}).includes('structure_and_data')}
             <div class="setting-row">
               <div class="setting-label">
                 <span class="label-text">Sample Rows</span>
@@ -1976,6 +2051,41 @@
     gap: var(--spacing-4);
     padding: var(--spacing-3) var(--spacing-4);
     border-bottom: 1px solid var(--color-border);
+  }
+
+  .setting-row--stacked {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-2);
+  }
+
+  .override-row {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-2);
+  }
+
+  .override-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-sm);
+    color: var(--color-text-primary);
+  }
+
+  .override-remove {
+    padding: 0 var(--spacing-1);
+    border: none;
+    background: none;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-md);
+    cursor: pointer;
+  }
+
+  .override-remove:hover {
+    color: var(--color-danger);
   }
 
   .setting-row:last-child {

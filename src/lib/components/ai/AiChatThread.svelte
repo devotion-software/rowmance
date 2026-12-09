@@ -33,6 +33,7 @@
   import ChatCodeBlock from '$lib/components/ai/ChatCodeBlock.svelte';
   import ConnectionPickerDialog from '$lib/components/ai/ConnectionPickerDialog.svelte';
   import AiQueryCheckWarning from '$lib/components/ai/AiQueryCheckWarning.svelte';
+  import { effectiveAiContextLevel } from '$lib/ai/contextLevel';
 
   interface Props {
     conversationId: string;
@@ -71,18 +72,19 @@
     updatedAt: '',
   });
 
+  const conversation = $derived(
+    !conversationId ? null : isDraft ? draftConversation : aiChat.getById(conversationId) ?? null,
+  );
+
   const config = $derived<AiConfig>({
     provider: settingsStore.settings.aiProvider,
     model: settingsStore.settings.aiModel,
     apiKey: settingsStore.settings.aiApiKey,
     baseUrl: settingsStore.settings.aiBaseUrl,
-    contextLevel: settingsStore.settings.aiContextLevel,
+    contextLevel: effectiveAiContextLevel(settingsStore.settings, conversation?.connectionId),
     dataSampleRows: settingsStore.settings.aiDataSampleRows,
   });
 
-  const conversation = $derived(
-    !conversationId ? null : isDraft ? draftConversation : aiChat.getById(conversationId) ?? null,
-  );
   const messages = $derived(isDraft ? [] : aiChat.getMessages(conversationId));
   // Show the "check AI queries" reminder once any reply contains SQL.
   const hasSqlReply = $derived(

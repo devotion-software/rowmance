@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import { useSettings } from '$lib/stores/settings.svelte';
+  import { effectiveAiContextLevel } from '$lib/ai/contextLevel';
   import { generateQuery, explainQuery, type AiConfig } from '$lib/ai/service';
   import { useConnections } from '$lib/stores/connections.svelte';
   import { defaultDialectInfo } from '$lib/utils/dialect';
@@ -33,7 +34,7 @@
     model: settingsStore.settings.aiModel,
     apiKey: settingsStore.settings.aiApiKey,
     baseUrl: settingsStore.settings.aiBaseUrl,
-    contextLevel: settingsStore.settings.aiContextLevel,
+    contextLevel: effectiveAiContextLevel(settingsStore.settings, connectionId),
     dataSampleRows: settingsStore.settings.aiDataSampleRows,
   });
 
@@ -119,7 +120,7 @@
     </button>
   </div>
 
-  {#if settingsStore.settings.aiContextLevel === 'none' && settingsStore.settings.aiWarnNoContext}
+  {#if config.contextLevel === 'none' && settingsStore.settings.aiWarnNoContext}
     <div class="ai-context-warning">
       AI cannot see your database schema — queries may be inaccurate. Enable schema access in
       <strong>Settings &rsaquo; AI &rsaquo; Context Level</strong>.

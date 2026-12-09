@@ -16,6 +16,7 @@
   import CloseIcon from '$lib/components/icons/CloseIcon.svelte';
   import { useTabDrag } from '$lib/stores/tabDragState.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
+  import { effectiveAiContextLevel } from '$lib/ai/contextLevel';
   import AiModal from '$lib/components/ai/AiModal.svelte';
 
   interface Props {
@@ -204,7 +205,7 @@
       <span class="object-path">{database}.{objectName}</span>
     </span>
     <div class="toolbar-spacer"></div>
-    {#if settingsStore.settings.aiProvider !== 'none' && settingsStore.settings.aiContextLevel !== 'none'}
+    {#if settingsStore.settings.aiProvider !== 'none' && effectiveAiContextLevel(settingsStore.settings, connectionId) !== 'none'}
       <button
         class="copy-btn"
         onclick={() => {

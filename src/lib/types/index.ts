@@ -630,6 +630,8 @@ export interface AppSettings {
   aiBaseUrl: string;
   aiContextLevel: AiContextLevel;
   aiDataSampleRows: number;
+  /** Per-connection context level, overriding aiContextLevel. Keyed by connection id. */
+  aiContextLevelOverrides: Record<string, AiContextLevel>;
   /** Show a warning in the AI panel when the context level is 'none'. */
   aiWarnNoContext: boolean;
   /** Remind the user to review AI-generated SQL before running it. */
@@ -709,6 +711,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aiBaseUrl: '',
   aiContextLevel: 'none',
   aiDataSampleRows: 3,
+  aiContextLevelOverrides: {},
   aiWarnNoContext: true,
   aiWarnCheckQueries: true,
   softDeleteHighlight: true,

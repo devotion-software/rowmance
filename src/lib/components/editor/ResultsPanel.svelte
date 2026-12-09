@@ -24,6 +24,7 @@
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
   import AiModal from '$lib/components/ai/AiModal.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
+  import { effectiveAiContextLevel } from '$lib/ai/contextLevel';
   import { useCellSelection } from '$lib/stores/cellSelection.svelte';
   import { useLiveView } from '$lib/stores/liveView.svelte';
   import CopyIcon from '$lib/components/icons/CopyIcon.svelte';
@@ -704,7 +705,7 @@
           Columns
         </button>
         <button class="toolbar-btn" onclick={openLocalSearch}> Search </button>
-        {#if settingsStore.settings.aiProvider !== 'none' && settingsStore.settings.aiContextLevel === 'structure_and_data'}
+        {#if settingsStore.settings.aiProvider !== 'none' && effectiveAiContextLevel(settingsStore.settings, connectionId) === 'structure_and_data'}
           <button
             class="toolbar-btn"
             onclick={() => {
