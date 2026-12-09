@@ -23,6 +23,7 @@
   import * as schemaApi from '$lib/tauri/schema';
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
   import TableIcon from '$lib/components/icons/TableIcon.svelte';
+  import DbIcon from '$lib/components/icons/DbIcon.svelte';
   import TrashIcon from '$lib/components/icons/TrashIcon.svelte';
   import OpenInPanelIcon from '$lib/components/icons/OpenInPanelIcon.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
@@ -56,13 +57,16 @@
   // re-render (e.g. right after opening another tab shifts focus elsewhere),
   // so guard rather than crash on `.startsWith`.
   const isDraft = $derived(!conversationId || conversationId.startsWith('draft-'));
+  // A new chat isn't saved until its first message, so a connection picked
+  // before then is held here and used when the conversation is created.
+  let draftConnection = $state<{ connectionId: string; database: string | null } | null>(null);
   const draftConversation = $derived<AiConversation>({
     id: conversationId,
     mode: 'chat',
     contextKey: null,
     title: 'New Chat',
-    connectionId: null,
-    database: null,
+    connectionId: draftConnection?.connectionId ?? null,
+    database: draftConnection?.database ?? null,
     createdAt: '',
     updatedAt: '',
   });
@@ -352,7 +356,13 @@
       if (isDraft) {
         const title = text.length > 60 ? `${text.slice(0, 60)}…` : text;
         const { conversation: created } = await aiChat.startConversation(
-          { mode: 'chat', contextKey: null, connectionId: linkConnectionId, database: linkDatabase, title },
+          {
+            mode: 'chat',
+            contextKey: null,
+            connectionId: linkConnectionId ?? draftConnection?.connectionId ?? null,
+            database: linkConnectionId ? linkDatabase : (draftConnection?.database ?? null),
+            title,
+          },
           config,
           systemPrompt,
           text,
@@ -403,6 +413,30 @@
     }
   }
 
+  // ── Change connection ────────────────────────────────────────────────────────
+
+  let changingConnection = $state(false);
+
+  const connectionLabel = $derived.by(() => {
+    if (!conversation?.connectionId) return null;
+    const name = connections.getById(conversation.connectionId)?.name ?? 'Unknown connection';
+    return conversation.database ? `${name} › ${conversation.database}` : name;
+  });
+
+  async function applyConnection(connectionId: string | null, database: string | null) {
+    changingConnection = false;
+    if (!conversation) return;
+    if (isDraft) {
+      draftConnection = connectionId ? { connectionId, database } : null;
+      return;
+    }
+    try {
+      await aiChat.setConnection(conversation.id, connectionId, database);
+    } catch (err) {
+      toast.addToast(`Couldn't change this chat's connection: ${errorMessage(err)}`, 'error');
+    }
+  }
+
   // ── Delete ───────────────────────────────────────────────────────────────────
 
   let confirmingDelete = $state(false);
@@ -419,8 +453,22 @@
 </script>
 
 {#if conversation}
-  {#if showDeleteButton}
-    <div class="thread-toolbar">
+  {#if conversation.mode === 'chat' || showDeleteButton}
+  <div class="thread-toolbar">
+    {#if conversation.mode === 'chat'}
+      <button
+        class="connection-chip"
+        class:connection-chip--empty={!connectionLabel}
+        onclick={() => (changingConnection = true)}
+        disabled={followUpLoading}
+        title="Change which connection and database this chat uses"
+        type="button"
+      >
+        <DbIcon size={11} />
+        <span class="connection-chip-label">{connectionLabel ?? 'No connection'}</span>
+      </button>
+    {/if}
+    {#if showDeleteButton}
       <button
         class="icon-btn danger"
         onclick={requestDelete}
@@ -430,7 +478,8 @@
       >
         <TrashIcon width={13} height={13} />
       </button>
-    </div>
+    {/if}
+  </div>
   {/if}
 
   <div class="thread-body" bind:this={threadBodyEl}>
@@ -584,6 +633,19 @@
   />
 {/if}
 
+{#if changingConnection && conversation}
+  <ConnectionPickerDialog
+    title="Change chat connection"
+    message="Choose the connection and database this chat uses for table structures and opening queries."
+    confirmText="Use connection"
+    initialConnectionId={conversation.connectionId}
+    initialDatabase={conversation.database}
+    onclear={conversation.connectionId ? () => applyConnection(null, null) : undefined}
+    onconfirm={(id, db) => applyConnection(id, db ?? null)}
+    oncancel={() => (changingConnection = false)}
+  />
+{/if}
+
 {#if pendingEditorSql !== null}
   <ConnectionPickerDialog
     title="Open in query editor"
@@ -597,9 +659,45 @@
 <style>
   .thread-toolbar {
     display: flex;
-    justify-content: flex-end;
+    align-items: center;
+    gap: var(--spacing-2);
     padding: var(--spacing-1) var(--spacing-2) 0;
     flex-shrink: 0;
+  }
+
+  .thread-toolbar .icon-btn {
+    margin-left: auto;
+  }
+
+  .connection-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 70%;
+    padding: 2px var(--spacing-2);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-xs);
+    cursor: pointer;
+  }
+
+  .connection-chip:hover:not(:disabled) {
+    background: var(--color-bg-hover);
+    color: var(--color-text-primary);
+  }
+
+  .connection-chip--empty {
+    border-style: dashed;
+    color: var(--color-text-muted);
+  }
+
+  .connection-chip-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .icon-btn {

@@ -5,6 +5,7 @@
   conversations that were never scoped to a connection.
 -->
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Modal from '$lib/components/Modal.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
@@ -16,6 +17,13 @@
     message?: string;
     /** Shown as a checkbox, defaulting to checked; omit to hide the option entirely. */
     rememberLabel?: string;
+    /** Label for the confirm button. */
+    confirmText?: string;
+    /** Preselect this connection (and database) when the dialog opens. */
+    initialConnectionId?: string | null;
+    initialDatabase?: string | null;
+    /** When set, shows a button that removes the current connection. */
+    onclear?: () => void;
     onconfirm: (connectionId: string, database: string | undefined, remember: boolean) => void;
     oncancel: () => void;
   }
@@ -24,6 +32,10 @@
     title = 'Choose a connection',
     message = 'Select which connection to open this query in.',
     rememberLabel,
+    confirmText = 'Open',
+    initialConnectionId,
+    initialDatabase,
+    onclear,
     onconfirm,
     oncancel,
   }: Props = $props();
@@ -63,6 +75,12 @@
       dbLoading = false;
     }
   }
+
+  onMount(async () => {
+    if (!initialConnectionId || !connections.isActive(initialConnectionId)) return;
+    await onConnectionChange(initialConnectionId);
+    if (initialDatabase && databases.includes(initialDatabase)) database = initialDatabase;
+  });
 
   function confirm() {
     if (!connectionId) return;
@@ -108,8 +126,13 @@
       {/if}
     </div>
     <div class="modal-footer">
+      {#if onclear}
+        <button class="btn btn--left" onclick={onclear}>Remove connection</button>
+      {/if}
       <button class="btn" onclick={oncancel}>Cancel</button>
-      <button class="btn btn--primary" onclick={confirm} disabled={!connectionId}>Open</button>
+      <button class="btn btn--primary" onclick={confirm} disabled={!connectionId}
+        >{confirmText}</button
+      >
     </div>
   </div>
 </Modal>
@@ -182,6 +205,10 @@
     align-items: center;
     gap: var(--spacing-2);
     justify-content: flex-end;
+  }
+
+  .btn--left {
+    margin-right: auto;
   }
 
   .btn {
