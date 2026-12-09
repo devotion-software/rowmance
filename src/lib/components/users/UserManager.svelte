@@ -15,6 +15,7 @@
   import LockIcon from '$lib/components/icons/LockIcon.svelte';
   import SegmentedControl from '$lib/components/ui/SegmentedControl.svelte';
   import Loader from '$lib/components/ui/Loader.svelte';
+  import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
 
   interface Props {
     connectionId: string;
@@ -735,7 +736,7 @@
             {:else}
               <div class="grants-list">
                 {#each grants as grant (grant)}
-                  <div class="grant-item mono">{grant}</div>
+                  <div class="grant-item mono"><SqlHighlight sql={grant} /></div>
                 {/each}
               </div>
             {/if}
@@ -1589,6 +1590,7 @@
     color: var(--color-text-secondary);
     word-break: break-all;
     line-height: 1.5;
+    cursor: text;
   }
 
   /* ── Section separator ──────────────────────────────────────────────────── */
