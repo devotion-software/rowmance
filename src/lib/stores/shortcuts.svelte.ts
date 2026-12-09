@@ -855,6 +855,12 @@ export function useShortcuts() {
       await persistOverrides();
     },
 
+    /** Replace every override at once (used by "Import shortcuts"). */
+    async replaceOverrides(next: Map<ShortcutAction, string>) {
+      overrides = new Map(next);
+      await persistOverrides();
+    },
+
     async resetAllOverrides() {
       overrides = new Map();
       await persistOverrides();
