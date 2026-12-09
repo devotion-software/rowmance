@@ -1402,8 +1402,8 @@
       <div id="panel-chart" role="tabpanel" aria-label="Chart" class="chart-tabpanel">
         <ChartPanel
           compact
-          onOpenAsTab={(config: SerializedChartConfig) => {
-            panelStore.openInFocused({ kind: 'chart', initialConfig: config });
+          onOpenAsTab={(config: SerializedChartConfig, sourceId: string) => {
+            panelStore.openInFocused({ kind: 'chart', sourceId, initialConfig: config });
           }}
         />
       </div>

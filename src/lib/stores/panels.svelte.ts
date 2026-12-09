@@ -74,7 +74,7 @@ export function sameContent(a: PanelKind, b: PanelKind): boolean {
     case 'dashboard':
       return b.kind === 'dashboard' && a.dashboardId === b.dashboardId;
     case 'chart':
-      return b.kind === 'chart';
+      return b.kind === 'chart' && a.sourceId === b.sourceId;
     case 'empty':
       return true;
   }

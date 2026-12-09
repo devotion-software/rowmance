@@ -122,7 +122,7 @@
       <DashboardPanel dashboardId={panel.content.dashboardId} />
     {/key}
   {:else if panel.content.kind === 'chart'}
-    <ChartView initialConfig={(panel.content.initialConfig as import('$lib/components/chart/ChartPanel.svelte').SerializedChartConfig) ?? null} {itemId} {splitId} />
+    <ChartView initialConfig={(panel.content.initialConfig as import('$lib/components/chart/ChartPanel.svelte').SerializedChartConfig) ?? null} sourceId={panel.content.sourceId} {itemId} {splitId} />
 
   {:else}
     <!-- Empty panel placeholder -->

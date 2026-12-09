@@ -482,6 +482,8 @@ export type PanelKind =
   | { kind: 'dashboard'; dashboardId: string }
   | {
       kind: 'chart';
+      /** The table or query the chart was opened from (see the chartData store). */
+      sourceId?: string;
       initialConfig?: {
         title: string;
         chartType: string;

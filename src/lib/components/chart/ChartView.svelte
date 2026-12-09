@@ -8,15 +8,21 @@
 
   interface Props {
     initialConfig?: SerializedChartConfig | null;
+    sourceId?: string;
     itemId?: string;
     splitId?: string;
   }
 
-  const { initialConfig = null }: Props = $props();
+  const { initialConfig = null, sourceId, itemId }: Props = $props();
 </script>
 
 <div class="chart-view">
-  <ChartPanel compact={false} {initialConfig} />
+  <ChartPanel
+    compact={false}
+    {initialConfig}
+    sourceId={sourceId ?? null}
+    configKey={itemId ? `tab:${itemId}` : null}
+  />
 </div>
 
 <style>

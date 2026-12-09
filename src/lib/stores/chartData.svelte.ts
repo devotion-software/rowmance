@@ -6,34 +6,79 @@ export interface ChartSourceData {
   columns: ColumnMeta[];
   allRows: CellValue[][];
   selectedRows: CellValue[][];
+  /** Label shown above the chart, e.g. "users — shop" or "Monthly sales". */
   source: string;
   sourceId: string;
+  /** Short name used for chart tab titles, e.g. "users" or "Monthly sales". */
+  title?: string;
 }
 
-let chartSource = $state<ChartSourceData | null>(null);
+/** User-chosen chart settings, remembered per sidebar source and per chart tab. */
+export interface ChartConfig {
+  title: string;
+  chartType: string;
+  xColumn: string;
+  yColumn: string;
+  y2Column: string;
+  colorColumn: string;
+  sizeColumn: string;
+  useSelectedOnly: boolean;
+  bins: number;
+}
+
+/** Oldest sources are dropped beyond this, so row data doesn't pile up. */
+const MAX_SOURCES = 20;
+
+let sources = $state<Record<string, ChartSourceData>>({});
+let currentId = $state<string | null>(null);
+let configs = $state<Record<string, ChartConfig>>({});
+
+function setSource(data: ChartSourceData) {
+  const next = { ...sources };
+  delete next[data.sourceId];
+  next[data.sourceId] = data;
+  const ids = Object.keys(next);
+  for (const id of ids.slice(0, Math.max(0, ids.length - MAX_SOURCES))) {
+    if (id !== currentId) delete next[id];
+  }
+  sources = next;
+}
 
 export function useChartData() {
   return {
+    /** The source the sidebar chart follows (the most recently focused one). */
     get current(): ChartSourceData | null {
-      return chartSource;
+      return currentId ? (sources[currentId] ?? null) : null;
     },
+    /** A specific source, e.g. the one a chart tab was opened from. */
+    get(sourceId: string): ChartSourceData | null {
+      return sources[sourceId] ?? null;
+    },
+    /** Register or replace a source's data and make it the current one. */
     update(data: ChartSourceData) {
-      chartSource = data;
+      setSource(data);
+      currentId = data.sourceId;
     },
+    /** Replace a known source's rows, wherever it is shown. Unknown sources are ignored. */
     updateRows(sourceId: string, allRows: CellValue[][], selectedRows: CellValue[][]) {
-      if (chartSource?.sourceId === sourceId) {
-        chartSource = { ...chartSource, allRows, selectedRows };
-      }
+      const existing = sources[sourceId];
+      if (existing) sources = { ...sources, [sourceId]: { ...existing, allRows, selectedRows } };
     },
     clear(sourceId: string) {
-      if (chartSource?.sourceId === sourceId) {
-        chartSource = null;
-      }
+      if (currentId === sourceId) currentId = null;
     },
     /** Push data and open the chart panel in the right sidebar. */
     openChart(data: ChartSourceData) {
-      chartSource = data;
+      setSource(data);
+      currentId = data.sourceId;
       document.dispatchEvent(new CustomEvent('open-right-panel', { detail: 'chart' }));
+    },
+
+    getConfig(key: string): ChartConfig | null {
+      return configs[key] ?? null;
+    },
+    setConfig(key: string, config: ChartConfig) {
+      configs = { ...configs, [key]: config };
     },
   };
 }

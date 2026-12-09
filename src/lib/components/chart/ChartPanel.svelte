@@ -35,8 +35,15 @@
 
   interface Props {
     compact?: boolean;
-    onOpenAsTab?: (_config: SerializedChartConfig) => void;
+    onOpenAsTab?: (_config: SerializedChartConfig, _sourceId: string) => void;
     initialConfig?: SerializedChartConfig | null;
+    /** Show this source instead of following the current one (used by chart tabs). */
+    sourceId?: string | null;
+    /**
+     * Key the chart settings are remembered under. Chart tabs pass their own key;
+     * the sidebar leaves it unset and remembers settings per source.
+     */
+    configKey?: string | null;
   }
 
   export interface SerializedChartConfig {
@@ -51,7 +58,13 @@
     bins: number;
   }
 
-  const { compact = false, onOpenAsTab, initialConfig = null }: Props = $props();
+  const {
+    compact = false,
+    onOpenAsTab,
+    initialConfig = null,
+    sourceId = null,
+    configKey = null,
+  }: Props = $props();
 
   const chartStore = useChartData();
   const toast = useToast();
@@ -88,7 +101,47 @@
   let chartInstance: Chart | null = null;
   let renderKey = $state(0);
 
-  const sourceData = $derived(chartStore.current);
+  const sourceData = $derived(sourceId ? chartStore.get(sourceId) : chartStore.current);
+
+  // ── Remembered settings ──────────────────────────────────────────────────────
+  // Settings are saved per source (sidebar) or per tab, so switching away and
+  // back restores the chart type and columns that were picked.
+
+  const activeConfigKey = $derived(
+    configKey ?? (sourceData ? `source:${sourceData.sourceId}` : null),
+  );
+  let loadedConfigKey: string | null = null;
+
+  function applyConfig(cfg: SerializedChartConfig) {
+    chartType = cfg.chartType;
+    xColumn = cfg.xColumn;
+    yColumn = cfg.yColumn;
+    y2Column = cfg.y2Column;
+    colorColumn = cfg.colorColumn;
+    sizeColumn = cfg.sizeColumn;
+    useSelectedOnly = cfg.useSelectedOnly;
+    bins = cfg.bins;
+  }
+
+  // Load the saved settings when the key changes. Declared before the smart
+  // defaults below so saved columns are applied before defaults are checked.
+  $effect.pre(() => {
+    const key = activeConfigKey;
+    if (key === loadedConfigKey) return;
+    untrack(() => {
+      const saved = key ? chartStore.getConfig(key) : null;
+      if (saved) applyConfig(saved as SerializedChartConfig);
+    });
+    loadedConfigKey = key;
+  });
+
+  // Save the settings whenever they change.
+  $effect(() => {
+    const key = activeConfigKey;
+    const cfg = getConfig();
+    if (!key || key !== loadedConfigKey) return;
+    untrack(() => chartStore.setConfig(key, cfg));
+  });
 
   const columns = $derived(sourceData?.columns ?? []);
   const allRows = $derived(sourceData?.allRows ?? []);
@@ -867,7 +920,7 @@
           </label>
         {/if}
         {#if onOpenAsTab}
-          <button class="icon-btn" title="Open as tab" onclick={() => onOpenAsTab?.(getConfig())}>
+          <button class="icon-btn" title="Open as tab" onclick={() => onOpenAsTab?.(getConfig(), sourceData.sourceId)}>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>
             </svg>
