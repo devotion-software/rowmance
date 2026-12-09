@@ -130,20 +130,19 @@ export async function fetchTableSnapshot(params: TableSnapshotParams): Promise<T
   const countSql = `SELECT COUNT(*) FROM ${countTarget}`;
 
   const schemaKey = `${connectionId}:${database}:${table}`;
+  const fetchFreshSchema = () =>
+    Promise.all([
+      listColumns(connectionId, database, table, instanceDb).catch((): ColumnInfo[] => []),
+      listIndexes(connectionId, database, table, instanceDb).catch((): IndexInfo[] => []),
+      listForeignKeys(connectionId, database, table, instanceDb).catch((): ForeignKeyInfo[] => []),
+    ]).then(([columns, indexes, fks]) => {
+      const schema = { columns, indexes, foreignKeys: fks };
+      tableSchemaCache.set(schemaKey, schema);
+      return schema;
+    });
+
   const cachedSchema = tableSchemaCache.get(schemaKey);
-  const schemaPromise = cachedSchema
-    ? Promise.resolve(cachedSchema)
-    : Promise.all([
-        listColumns(connectionId, database, table, instanceDb).catch((): ColumnInfo[] => []),
-        listIndexes(connectionId, database, table, instanceDb).catch((): IndexInfo[] => []),
-        listForeignKeys(connectionId, database, table, instanceDb).catch(
-          (): ForeignKeyInfo[] => [],
-        ),
-      ]).then(([columns, indexes, fks]) => {
-        const schema = { columns, indexes, foreignKeys: fks };
-        tableSchemaCache.set(schemaKey, schema);
-        return schema;
-      });
+  const schemaPromise = cachedSchema ? Promise.resolve(cachedSchema) : fetchFreshSchema();
 
   const knownColumns = cachedSchema?.columns ?? [];
   const sql = buildTableSnapshotSql({
@@ -156,13 +155,31 @@ export async function fetchTableSnapshot(params: TableSnapshotParams): Promise<T
     orderBy,
   });
 
-  const [queryResult, schema, countResult] = await Promise.all([
+  let [queryResult, schema, countResult] = await Promise.all([
     executeQuery(connectionId, sql, page, pageSize, database, instanceDb),
     schemaPromise,
     filterActive || forceCount
       ? executeSelection(connectionId, countSql, database, instanceDb)
       : Promise.resolve(null),
   ]);
+
+  // A cached column list can go stale if the table's DDL changed outside this session
+  // (e.g. a column was dropped). Refresh the schema once and retry rather than surfacing
+  // a confusing "unknown column" error for a column the user never asked about.
+  if (queryResult.error && /unknown column/i.test(queryResult.error) && cachedSchema) {
+    tableSchemaCache.delete(schemaKey);
+    schema = await fetchFreshSchema();
+    const retrySql = buildTableSnapshotSql({
+      table,
+      database,
+      dialect,
+      filterEditorState,
+      searchTerm,
+      knownColumns: schema.columns,
+      orderBy,
+    });
+    queryResult = await executeQuery(connectionId, retrySql, page, pageSize, database, instanceDb);
+  }
 
   const { columns: schemaColumns, indexes, foreignKeys: fks } = schema;
 

@@ -1623,7 +1623,7 @@
 
     switch (action) {
       case 'TABLE_REFRESH':
-        load();
+        handleRefresh();
         break;
       case 'TABLE_SAVE_CHANGES':
         if (pendingRowCount > 0) saveChanges();

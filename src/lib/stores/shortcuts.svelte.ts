@@ -810,6 +810,11 @@ export function useShortcuts() {
       overrides = next;
       await persistOverrides();
     },
+
+    async resetAllOverrides() {
+      overrides = new Map();
+      await persistOverrides();
+    },
   };
 }
 

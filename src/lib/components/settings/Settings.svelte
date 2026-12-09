@@ -13,11 +13,12 @@
   import { useSettings } from '$lib/stores/settings.svelte';
   import { useTags } from '$lib/stores/tags.svelte';
   import { useDashboards } from '$lib/stores/dashboards.svelte';
+  import { useShortcuts } from '$lib/stores/shortcuts.svelte';
   import KeyboardShortcuts from '$lib/components/settings/KeyboardShortcuts.svelte';
   import ThemeEditor from '$lib/components/settings/ThemeEditor.svelte';
   import * as themesApi from '$lib/tauri/themes';
   import * as savedQueriesApi from '$lib/tauri/saved_queries';
-  import type { AppSettings, ThemeMeta, SoftDeleteConditionType } from '$lib/types';
+  import { DEFAULT_SETTINGS, type AppSettings, type ThemeMeta, type SoftDeleteConditionType } from '$lib/types';
   import { errorMessage } from '$lib/utils/errors';
   import { useToast } from '$lib/stores/toast.svelte';
   import Modal from '$lib/components/Modal.svelte';
@@ -44,8 +45,76 @@
     | 'ai';
 
   const tagsStore = useTags();
+  const shortcutsStore = useShortcuts();
   let newTagName = $state('');
   let newTagColor = $state('#4f46e5');
+
+  // Which AppSettings keys are editable on each section's page. Used to power
+  // per-page "reset to defaults". Sections not listed here (e.g. 'tags') have
+  // no defaultable settings of their own and get no reset button.
+  const SECTION_SETTINGS_KEYS: Partial<Record<Section, (keyof AppSettings)[]>> = {
+    general: ['historyMaxEntries', 'savedQueriesDirectory', 'autoUpdateCheck'],
+    'table-view': [
+      'pageSize',
+      'cellMaxLines',
+      'newlineReplacement',
+      'tableLivePollIntervalMs',
+      'booleanDisplay',
+      'clickOutsideEdit',
+      'nowTimeSource',
+      'newRowPosition',
+      'confirmBeforeDelete',
+      'confirmDestructiveActionsWithTypedName',
+      'localSearchHighlight',
+      'highlightTodayDate',
+      'softDeleteHighlight',
+      'softDeleteStrikethrough',
+      'softDeleteConditions',
+    ],
+    editor: [
+      'editorTabSize',
+      'editorLineWrap',
+      'fontFamily',
+      'fontSize',
+      'queryLivePollIntervalMs',
+      'saveOnRun',
+      'formatKeywordCase',
+      'formatStyle',
+      'formatIndentStyle',
+      'formatLinesBetweenQueries',
+    ],
+    connections: ['showSystemItems', 'systemDatabases', 'systemTablePatterns'],
+    appearance: [
+      'theme',
+      'sidebarFloating',
+      'statusBarVisible',
+      'sidebarToggleButtonsVisible',
+      'maxHorizontalSplits',
+      'maxVerticalSplits',
+    ],
+    tabs: [
+      'openItemsLocation',
+      'tabCloseFocusBehavior',
+      'newTabPosition',
+      'emptyPanelMode',
+      'emptyPanelDashboardId',
+    ],
+    ai: ['aiProvider', 'aiApiKey', 'aiBaseUrl', 'aiModel', 'aiContextLevel', 'aiDataSampleRows'],
+  };
+
+  // Every setting shown on a settings page. "Reset all" is limited to these so it
+  // leaves alone app state that lives in DEFAULT_SETTINGS but is not edited here
+  // (sidebar visibility, status bar segments and similar).
+  const ALL_PAGE_SETTINGS_KEYS = [...new Set(Object.values(SECTION_SETTINGS_KEYS).flat())];
+
+  function cloneDefault<K extends keyof AppSettings>(key: K): AppSettings[K] {
+    const value = DEFAULT_SETTINGS[key];
+    return Array.isArray(value) ? ([...value] as AppSettings[K]) : value;
+  }
+
+  function settingsEqual<K extends keyof AppSettings>(key: K): boolean {
+    return JSON.stringify(settings[key]) === JSON.stringify(DEFAULT_SETTINGS[key]);
+  }
 
   function moveTag(index: number, direction: -1 | 1): void {
     const target = index + direction;
@@ -94,9 +163,33 @@
   let confirmingDelete = $state(false);
   let confirmingResetSystemDatabases = $state(false);
   let confirmingResetSystemTablePatterns = $state(false);
+  let confirmingResetPage = $state(false);
+  let confirmingResetAll = $state(false);
   let appVersion = $state<string | null>(null);
 
   const isCustomTheme = $derived(!BUILTIN_THEMES.includes(settings.theme));
+
+  const activeSectionLabel = $derived(
+    activeSection === 'table-view'
+      ? 'Table View'
+      : activeSection === 'ai'
+        ? 'AI'
+        : activeSection.charAt(0).toUpperCase() + activeSection.slice(1),
+  );
+
+  const sectionIsDefault = $derived.by(() => {
+    if (activeSection === 'tags') return true;
+    if (activeSection === 'keyboard') {
+      return shortcutsStore.preset === 'vscode' && shortcutsStore.overrides.size === 0;
+    }
+    const keys = SECTION_SETTINGS_KEYS[activeSection] ?? [];
+    return keys.every((key) => settingsEqual(key));
+  });
+
+  const allSettingsIsDefault = $derived.by(() => {
+    const allDefault = ALL_PAGE_SETTINGS_KEYS.every((key) => settingsEqual(key));
+    return allDefault && shortcutsStore.preset === 'vscode' && shortcutsStore.overrides.size === 0;
+  });
 
   const themeOptions = $derived([
     {
@@ -327,6 +420,26 @@
   async function update<K extends keyof AppSettings>(key: K, value: AppSettings[K]) {
     await settingsStore.set(key, value);
   }
+
+  async function resetSection(section: Section) {
+    if (section === 'keyboard') {
+      shortcutsStore.setPreset('vscode');
+      await update('shortcutPreset', 'vscode');
+      await shortcutsStore.resetAllOverrides();
+      return;
+    }
+    const keys = SECTION_SETTINGS_KEYS[section] ?? [];
+    for (const key of keys) {
+      await update(key, cloneDefault(key));
+    }
+  }
+
+  async function resetAllSettings() {
+    for (const key of ALL_PAGE_SETTINGS_KEYS) {
+      await update(key, cloneDefault(key));
+    }
+    await resetSection('keyboard');
+  }
 </script>
 
 <svelte:window
@@ -353,6 +466,11 @@
             : section.charAt(0).toUpperCase() + section.slice(1)}
       </button>
     {/each}
+    {#if !allSettingsIsDefault}
+      <button class="nav-reset-all" onclick={() => (confirmingResetAll = true)}
+        >Reset all settings</button
+      >
+    {/if}
   </nav>
 
   <!-- Content -->
@@ -364,7 +482,14 @@
     }}
   >
     {#if activeSection === 'general'}
-      <h2 class="section-title">General</h2>
+      <div class="section-header">
+        <h2 class="section-title">General</h2>
+        {#if !sectionIsDefault}
+          <button class="reset-link" onclick={() => (confirmingResetPage = true)}
+            >Reset page to defaults</button
+          >
+        {/if}
+      </div>
 
       <div class="setting-group">
         <div class="setting-row">
@@ -446,7 +571,14 @@
         </div>
       </div>
     {:else if activeSection === 'table-view'}
-      <h2 class="section-title">Table View</h2>
+      <div class="section-header">
+        <h2 class="section-title">Table View</h2>
+        {#if !sectionIsDefault}
+          <button class="reset-link" onclick={() => (confirmingResetPage = true)}
+            >Reset page to defaults</button
+          >
+        {/if}
+      </div>
 
       <div class="setting-group">
         <div class="setting-row">
@@ -738,7 +870,14 @@
         >
       {/if}
     {:else if activeSection === 'editor'}
-      <h2 class="section-title">Editor</h2>
+      <div class="section-header">
+        <h2 class="section-title">Editor</h2>
+        {#if !sectionIsDefault}
+          <button class="reset-link" onclick={() => (confirmingResetPage = true)}
+            >Reset page to defaults</button
+          >
+        {/if}
+      </div>
 
       <div class="setting-group">
         <div class="setting-row">
@@ -909,14 +1048,28 @@
         </div>
       </div>
     {:else if activeSection === 'keyboard'}
-      <h2 class="section-title">Keyboard Shortcuts</h2>
+      <div class="section-header">
+        <h2 class="section-title">Keyboard Shortcuts</h2>
+        {#if !sectionIsDefault}
+          <button class="reset-link" onclick={() => (confirmingResetPage = true)}
+            >Reset page to defaults</button
+          >
+        {/if}
+      </div>
       <p class="section-description">
         Click <strong>Record</strong> next to any action, then press the key combination you want. Press
         Escape to cancel recording.
       </p>
       <KeyboardShortcuts />
     {:else if activeSection === 'connections'}
-      <h2 class="section-title">Connections</h2>
+      <div class="section-header">
+        <h2 class="section-title">Connections</h2>
+        {#if !sectionIsDefault}
+          <button class="reset-link" onclick={() => (confirmingResetPage = true)}
+            >Reset page to defaults</button
+          >
+        {/if}
+      </div>
 
       <div class="setting-group">
         <div class="setting-row">
@@ -1113,7 +1266,14 @@
         </div>
       </div>
     {:else if activeSection === 'appearance'}
-      <h2 class="section-title">Appearance</h2>
+      <div class="section-header">
+        <h2 class="section-title">Appearance</h2>
+        {#if !sectionIsDefault}
+          <button class="reset-link" onclick={() => (confirmingResetPage = true)}
+            >Reset page to defaults</button
+          >
+        {/if}
+      </div>
 
       <div class="setting-group">
         <div class="setting-row">
@@ -1234,7 +1394,14 @@
         {/key}
       {/if}
     {:else if activeSection === 'tabs'}
-      <h2 class="section-title">Tabs</h2>
+      <div class="section-header">
+        <h2 class="section-title">Tabs</h2>
+        {#if !sectionIsDefault}
+          <button class="reset-link" onclick={() => (confirmingResetPage = true)}
+            >Reset page to defaults</button
+          >
+        {/if}
+      </div>
 
       <div class="setting-group">
         <div class="setting-row">
@@ -1323,7 +1490,14 @@
         {/if}
       </div>
     {:else if activeSection === 'ai'}
-      <h2 class="section-title">AI</h2>
+      <div class="section-header">
+        <h2 class="section-title">AI</h2>
+        {#if !sectionIsDefault}
+          <button class="reset-link" onclick={() => (confirmingResetPage = true)}
+            >Reset page to defaults</button
+          >
+        {/if}
+      </div>
       <p class="section-description">
         Connect to an AI provider to generate queries from natural language, explain queries, and
         describe tables.
@@ -1579,6 +1753,36 @@
   />
 {/if}
 
+{#if confirmingResetPage}
+  <ConfirmDialog
+    zindex={300}
+    title="Reset Page to Defaults"
+    message="Reset all settings on the {activeSectionLabel} page to their defaults? This cannot be undone."
+    confirmText="Reset"
+    danger
+    onconfirm={async () => {
+      await resetSection(activeSection);
+      confirmingResetPage = false;
+    }}
+    oncancel={() => (confirmingResetPage = false)}
+  />
+{/if}
+
+{#if confirmingResetAll}
+  <ConfirmDialog
+    zindex={300}
+    title="Reset All Settings"
+    message="Reset every setting to its default value, across all pages? This cannot be undone."
+    confirmText="Reset All"
+    danger
+    onconfirm={async () => {
+      await resetAllSettings();
+      confirmingResetAll = false;
+    }}
+    oncancel={() => (confirmingResetAll = false)}
+  />
+{/if}
+
 <style>
   .settings-page {
     display: flex;
@@ -1630,6 +1834,32 @@
     font-weight: var(--font-weight-semibold);
     color: var(--color-text-primary);
     margin-bottom: var(--spacing-4);
+  }
+
+  .section-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--spacing-3);
+  }
+
+  .section-header .section-title {
+    margin-bottom: var(--spacing-4);
+  }
+
+  .nav-reset-all {
+    margin-top: auto;
+    padding: var(--spacing-2) var(--spacing-3);
+    text-align: left;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+    background: none;
+    border: none;
+    cursor: pointer;
+  }
+
+  .nav-reset-all:hover {
+    color: var(--color-danger, #ef4444);
   }
 
   .subsection-title {
