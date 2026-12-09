@@ -31,7 +31,7 @@
 <script lang="ts">
   import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { untrack, tick } from 'svelte';
-  import { executeQuery, executeSelection, saveTableChanges } from '$lib/tauri/query';
+  import { executeSelection, saveTableChanges } from '$lib/tauri/query';
   import Loader from '$lib/components/ui/Loader.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import type { RowChange, RowDelete } from '$lib/tauri/query';
@@ -58,6 +58,9 @@
   } from '$lib/types';
   import { errorMessage } from '$lib/utils/errors';
   import { fetchTableSnapshot } from '$lib/utils/tableSnapshot';
+  import { relationTargets, type RelationTarget } from '$lib/utils/relationTargets';
+  import { openRelationTarget, fetchRelationQuickView } from '$lib/utils/relationNav';
+  import { pickRelationTarget } from '$lib/stores/relationPicker.svelte';
   import { useLiveView } from '$lib/stores/liveView.svelte';
   import DataTable, {
     type PageInfo,
@@ -1388,108 +1391,35 @@
     });
   }
 
-  function isForeignKeyNavigable(
+  function cellRelationTargets(
     colName: string,
-    value: CellValue,
     rowContext: Record<string, CellValue>,
-  ): boolean {
-    if (foreignKeys.some((f) => f.columns.includes(colName))) return true;
-    if (vrStore.forwardFrom({ connectionId, database, table, column: colName }).length > 0)
-      return true;
-    const pvr = vrStore.findPolymorphicForValueColumn(connectionId, database, table, colName);
-    if (pvr) {
-      const typeValue = String(rowContext[pvr.typeColumn] ?? '');
-      return pvr.mappings.some((m) => m.typeValue === typeValue);
-    }
-    return false;
+  ): RelationTarget[] {
+    return relationTargets(
+      { connectionId, database, table, column: colName, row: rowContext },
+      foreignKeys,
+      vrStore.relations,
+      vrStore.polymorphicRelations,
+    );
   }
 
+  function isForeignKeyNavigable(
+    colName: string,
+    _value: CellValue,
+    rowContext: Record<string, CellValue>,
+  ): boolean {
+    return cellRelationTargets(colName, rowContext).length > 0;
+  }
+
+  // A column can link to several places (FK + virtual relations); with more than
+  // one, a menu asks which to follow.
   async function handleForeignKeyClick(
     colName: string,
     value: CellValue,
     rowContext: Record<string, CellValue>,
   ): Promise<void> {
-    const fk = foreignKeys.find((f) => f.columns.includes(colName));
-    if (fk) {
-      const colIdx = fk.columns.indexOf(colName);
-      const refCol = fk.referencedColumns[colIdx];
-      if (!refCol) return;
-      const quotedCol = quoteIdentifier(refCol);
-      let filter: string;
-      if (typeof value === 'number' || typeof value === 'boolean') {
-        filter = `${quotedCol} = ${value}`;
-      } else {
-        const escaped = String(value).replace(/'/g, "''");
-        filter = `${quotedCol} = '${escaped}'`;
-      }
-      panelStore.openInFocused({
-        kind: 'table_browser',
-        connectionId,
-        database,
-        table: fk.referencedTable,
-        initialFilter: filter,
-      });
-      return;
-    }
-
-    // Check virtual relations
-    const vr = vrStore.forwardFrom({ connectionId, database, table, column: colName })[0];
-    if (vr) {
-      const targetConnId = vr.to.connectionId;
-      const targetDb = vr.to.database;
-      if (!connections.isActive(targetConnId)) {
-        await connections.connect(targetConnId);
-      }
-      const targetDialect = connections.getById(targetConnId)?.dialectInfo;
-      const quotedCol = targetDialect
-        ? dialectQi(vr.to.column, targetDialect)
-        : `\`${vr.to.column}\``;
-      let filter: string;
-      if (typeof value === 'number' || typeof value === 'boolean') {
-        filter = `${quotedCol} = ${value}`;
-      } else {
-        const escaped = String(value).replace(/'/g, "''");
-        filter = `${quotedCol} = '${escaped}'`;
-      }
-      panelStore.openInFocused({
-        kind: 'table_browser',
-        connectionId: targetConnId,
-        database: targetDb,
-        table: vr.to.table,
-        initialFilter: filter,
-      });
-      return;
-    }
-
-    // Check polymorphic virtual relations
-    const pvr = vrStore.findPolymorphicForValueColumn(connectionId, database, table, colName);
-    if (pvr) {
-      const typeValue = String(rowContext[pvr.typeColumn] ?? '');
-      const mapping = pvr.mappings.find((m) => m.typeValue === typeValue);
-      if (!mapping) return;
-      const targetConnId = mapping.to.connectionId;
-      if (!connections.isActive(targetConnId)) {
-        await connections.connect(targetConnId);
-      }
-      const targetDialect2 = connections.getById(targetConnId)?.dialectInfo;
-      const quotedCol = targetDialect2
-        ? dialectQi(mapping.to.column, targetDialect2)
-        : `\`${mapping.to.column}\``;
-      let filter: string;
-      if (typeof value === 'number' || typeof value === 'boolean') {
-        filter = `${quotedCol} = ${value}`;
-      } else {
-        const escaped = String(value).replace(/'/g, "''");
-        filter = `${quotedCol} = '${escaped}'`;
-      }
-      panelStore.openInFocused({
-        kind: 'table_browser',
-        connectionId: targetConnId,
-        database: mapping.to.database,
-        table: mapping.to.table,
-        initialFilter: filter,
-      });
-    }
+    const target = await pickRelationTarget(cellRelationTargets(colName, rowContext));
+    if (target) await openRelationTarget(target, value);
   }
 
   async function handleForeignKeyQuickView(
@@ -1497,114 +1427,9 @@
     value: CellValue,
     rowContext: Record<string, CellValue>,
   ): Promise<QuickViewData | null> {
-    const fk = foreignKeys.find((f) => f.columns.includes(colName));
-    if (fk) {
-      const colIdx = fk.columns.indexOf(colName);
-      const refCol = fk.referencedColumns[colIdx];
-      if (!refCol) return null;
-      const fkTarget = dialect?.usesSchema
-        ? `${quoteIdentifier(database)}.${quoteIdentifier(fk.referencedTable)}`
-        : quoteIdentifier(fk.referencedTable);
-      const quotedCol = quoteIdentifier(refCol);
-      let whereVal: string;
-      if (typeof value === 'number' || typeof value === 'boolean') {
-        whereVal = String(value);
-      } else {
-        const escaped = String(value).replace(/'/g, "''");
-        whereVal = `'${escaped}'`;
-      }
-      const sql = `SELECT * FROM ${fkTarget} WHERE ${quotedCol} = ${whereVal}`;
-      try {
-        const queryResult = await executeQuery(connectionId, sql, 1, 1, database, instanceDb);
-        if (queryResult.error) return null;
-        return {
-          tableName: fk.referencedTable,
-          refColumn: refCol,
-          refValue: value,
-          columns: queryResult.columns,
-          row: queryResult.rows[0] ?? null,
-        };
-      } catch {
-        return null;
-      }
-    }
-
-    // Check virtual relations
-    const vr = vrStore.forwardFrom({ connectionId, database, table, column: colName })[0];
-    if (vr) {
-      const targetConnId = vr.to.connectionId;
-      if (!connections.isActive(targetConnId)) {
-        await connections.connect(targetConnId);
-      }
-      const targetDialectQv = connections.getById(targetConnId)?.dialectInfo;
-      const qQv = (name: string) =>
-        targetDialectQv ? dialectQi(name, targetDialectQv) : `\`${name}\``;
-      const quotedDb = qQv(vr.to.database);
-      const quotedTable = qQv(vr.to.table);
-      const quotedCol = qQv(vr.to.column);
-      let whereVal: string;
-      if (typeof value === 'number' || typeof value === 'boolean') {
-        whereVal = String(value);
-      } else {
-        const escaped = String(value).replace(/'/g, "''");
-        whereVal = `'${escaped}'`;
-      }
-      const sql = `SELECT * FROM ${quotedDb}.${quotedTable} WHERE ${quotedCol} = ${whereVal}`;
-      try {
-        const queryResult = await executeQuery(targetConnId, sql, 1, 1);
-        if (queryResult.error) return null;
-        return {
-          tableName: vr.to.table,
-          refColumn: vr.to.column,
-          refValue: value,
-          columns: queryResult.columns,
-          row: queryResult.rows[0] ?? null,
-        };
-      } catch {
-        return null;
-      }
-    }
-
-    // Check polymorphic virtual relations
-    const pvr = vrStore.findPolymorphicForValueColumn(connectionId, database, table, colName);
-    if (pvr) {
-      const typeValue = String(rowContext[pvr.typeColumn] ?? '');
-      const mapping = pvr.mappings.find((m) => m.typeValue === typeValue);
-      if (!mapping) return null;
-      const targetConnId = mapping.to.connectionId;
-      if (!connections.isActive(targetConnId)) {
-        await connections.connect(targetConnId);
-      }
-      const targetDialectPv = connections.getById(targetConnId)?.dialectInfo;
-      const q = (name: string) =>
-        targetDialectPv ? dialectQi(name, targetDialectPv) : `\`${name}\``;
-      const quotedDb = q(mapping.to.database);
-      const quotedTable = q(mapping.to.table);
-      const quotedCol = q(mapping.to.column);
-      let whereVal: string;
-      if (typeof value === 'number' || typeof value === 'boolean') {
-        whereVal = String(value);
-      } else {
-        const escaped = String(value).replace(/'/g, "''");
-        whereVal = `'${escaped}'`;
-      }
-      const sql = `SELECT * FROM ${quotedDb}.${quotedTable} WHERE ${quotedCol} = ${whereVal}`;
-      try {
-        const queryResult = await executeQuery(targetConnId, sql, 1, 1);
-        if (queryResult.error) return null;
-        return {
-          tableName: mapping.to.table,
-          refColumn: mapping.to.column,
-          refValue: value,
-          columns: queryResult.columns,
-          row: queryResult.rows[0] ?? null,
-        };
-      } catch {
-        return null;
-      }
-    }
-
-    return null;
+    const target = await pickRelationTarget(cellRelationTargets(colName, rowContext));
+    if (!target) return null;
+    return fetchRelationQuickView(target, value, { connectionId, instanceDb });
   }
 
   // ── DataTable pagination state ─────────────────────────────────────────────

@@ -14,6 +14,7 @@
   import StatusBar from './StatusBar.svelte';
   import StatusBarContextMenu from './StatusBarContextMenu.svelte';
   import Toast from '$lib/components/ui/Toast.svelte';
+  import RelationTargetMenu from '$lib/components/relations/RelationTargetMenu.svelte';
   import OnboardingTip from '$lib/components/ui/OnboardingTip.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
   import { useToast } from '$lib/stores/toast.svelte';
@@ -1466,6 +1467,7 @@
 {/if}
 
 <Toast />
+<RelationTargetMenu />
 <OnboardingTip />
 
 {#if paletteOpen}
