@@ -357,6 +357,8 @@
     }),
   );
 
+  const MAX_RESULTS = 500;
+
   /**
    * Fuse penalises long names and matches far from the start, so an exact
    * substring such as "official" in "fixture_match_official" could rank below
@@ -369,7 +371,7 @@
     docs: T[],
     q: string,
     nameOf: (_doc: T) => string,
-    limit: number,
+    limit = MAX_RESULTS,
   ): T[] {
     const ql = q.toLowerCase();
     const substring = docs
@@ -413,21 +415,22 @@
 
     const results: ResultItem[] = [];
     if (wantsKind('connection'))
-      for (const item of searchRanked(fuseConnections, connectionDocs, q, (d) => d.name, 3))
+      for (const item of searchRanked(fuseConnections, connectionDocs, q, (d) => d.name))
         results.push(item);
     if (wantsKind('database'))
-      for (const item of searchRanked(fuseDatabases, databaseDocs, q, (d) => d.database, 5))
+      for (const item of searchRanked(fuseDatabases, databaseDocs, q, (d) => d.database))
         results.push({ kind: 'database', ...item });
     if (wantsKind('schema'))
-      for (const item of searchRanked(fuseSchemas, schemaDocs, q, (d) => d.schema, 5))
+      for (const item of searchRanked(fuseSchemas, schemaDocs, q, (d) => d.schema))
         results.push({ kind: 'schema', ...item });
     if (wantsKind('table'))
-      for (const item of searchRanked(fuseTables, tableDocs, q, (d) => d.name, 8))
+      for (const item of searchRanked(fuseTables, tableDocs, q, (d) => d.name))
         results.push({ kind: 'table', ...item });
     if (wantsKind('column'))
-      for (const item of searchRanked(fuseColumns, columnDocs, q, (d) => d.name, 8))
+      for (const item of searchRanked(fuseColumns, columnDocs, q, (d) => d.name))
         results.push({ kind: 'column', ...item });
-    return results.slice(0, 30);
+    // Everything that matches, capped only so a very broad query stays responsive.
+    return results.slice(0, MAX_RESULTS);
   });
 
   // ── Keyboard ───────────────────────────────────────────────────────────────
@@ -497,6 +500,13 @@
       if (item) executeItem(item);
     }
   }
+
+  // Keep the keyboard-selected result visible as it moves through a long list.
+  let listEl = $state<HTMLUListElement | undefined>(undefined);
+  $effect(() => {
+    selectedIndex;
+    listEl?.querySelector('.result-item.selected')?.scrollIntoView({ block: 'nearest' });
+  });
 
   $effect(() => {
     query;
@@ -798,7 +808,7 @@
       </div>
     {/if}
 
-    <ul id="global-search-list" class="results-list" role="listbox">
+    <ul id="global-search-list" class="results-list" role="listbox" bind:this={listEl}>
       {#each groupedItems as { item, showCategory, index } (index)}
         {#if showCategory}
           <li class="category-label" role="presentation">
