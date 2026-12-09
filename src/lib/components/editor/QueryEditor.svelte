@@ -20,7 +20,9 @@
     type DecorationSet,
     type ViewUpdate,
   } from '@codemirror/view';
+  import { relativeLineNumbers } from '$lib/utils/relativeLineNumbers';
   import {
+    Compartment,
     EditorState,
     StateEffect,
     StateField,
@@ -1930,7 +1932,7 @@
       doc: sqlText,
       extensions: [
         buildTheme(),
-        lineNumbers(),
+        lineNumbersCompartment.of(lineNumbersExtension()),
         highlightActiveLine(),
         highlightActiveLineGutter(),
         foldGutter(),
@@ -2036,6 +2038,22 @@
     unlistenShortcut?.();
     unlistenQueryCount?.();
     if (editorId) sessionRelease(editorId).catch(() => {});
+  });
+
+  // ── Line numbers ──────────────────────────────────────────────────────────
+
+  const lineNumbersCompartment = new Compartment();
+
+  function lineNumbersExtension(): Extension {
+    return settingsStore.settings.editorRelativeLineNumbers ? relativeLineNumbers() : lineNumbers();
+  }
+
+  // Switch between absolute and relative numbers when the setting changes.
+  $effect(() => {
+    const view = editorView;
+    const ext = lineNumbersExtension();
+    if (!view) return;
+    view.dispatch({ effects: lineNumbersCompartment.reconfigure(ext) });
   });
 
   // ── Error highlighting ────────────────────────────────────────────────────

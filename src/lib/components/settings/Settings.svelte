@@ -74,6 +74,7 @@
     editor: [
       'editorTabSize',
       'editorLineWrap',
+      'editorRelativeLineNumbers',
       'fontFamily',
       'fontSize',
       'queryLivePollIntervalMs',
@@ -912,6 +913,20 @@
           <Checkbox
             checked={settings.editorLineWrap}
             onchange={(c) => update('editorLineWrap', c)}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="label-text">Relative Line Numbers</span>
+            <span class="label-hint"
+              >Number lines by their distance from the cursor, with the cursor line showing its
+              actual number</span
+            >
+          </div>
+          <Checkbox
+            checked={settings.editorRelativeLineNumbers}
+            onchange={(c) => update('editorRelativeLineNumbers', c)}
           />
         </div>
 

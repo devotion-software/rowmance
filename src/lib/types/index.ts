@@ -583,6 +583,8 @@ export interface AppSettings {
   showGeneratedSql: boolean;
   editorTabSize: number;
   editorLineWrap: boolean;
+  /** Show line numbers relative to the cursor line (vim style). */
+  editorRelativeLineNumbers: boolean;
   fontFamily: string;
   fontSize: number;
   shortcutPreset: 'vscode' | 'vim' | 'jetbrains';
@@ -661,6 +663,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showGeneratedSql: false,
   editorTabSize: 2,
   editorLineWrap: false,
+  editorRelativeLineNumbers: false,
   fontFamily: 'system-ui',
   fontSize: 13,
   shortcutPreset: 'vscode',
