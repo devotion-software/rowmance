@@ -58,8 +58,8 @@ const EXPECTED_ACTIONS: ShortcutAction[] = [
 ];
 
 describe('SHORTCUT_DEFINITIONS', () => {
-  it('contains exactly 56 action definitions', () => {
-    expect(SHORTCUT_DEFINITIONS).toHaveLength(56);
+  it('contains exactly 57 action definitions', () => {
+    expect(SHORTCUT_DEFINITIONS).toHaveLength(57);
   });
 
   it('contains all expected action IDs', () => {

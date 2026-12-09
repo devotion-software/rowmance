@@ -604,6 +604,16 @@
         document.dispatchEvent(new CustomEvent('focus-schema-tree'));
       }
     }
+    if (action === 'REVEAL_IN_TREE') {
+      const reveal = () => document.dispatchEvent(new CustomEvent('reveal-in-schema-tree'));
+      if (!leftVisible) {
+        leftVisible = true;
+        settingsStore.set('leftSidebarVisible', true);
+        requestAnimationFrame(reveal);
+      } else {
+        reveal();
+      }
+    }
     if (action === 'TOGGLE_READ_ONLY' && activeConnection)
       connectionsStore.toggleReadOnly(activeConnection.id).catch(() => {});
   }

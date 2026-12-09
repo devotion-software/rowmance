@@ -69,7 +69,8 @@ export type ShortcutAction =
   | 'SPLIT_FOCUS_PREV'
   | 'TABLE_CLONE_ROW'
   | 'TABLE_COMPARE_CELLS'
-  | 'CONNECT_TO_CONNECTION';
+  | 'CONNECT_TO_CONNECTION'
+  | 'REVEAL_IN_TREE';
 
 export type ShortcutGroup = 'Query Editor' | 'Navigation' | 'Table View' | 'General';
 export type ShortcutLocation = 'global' | 'query-editor' | 'table-view';
@@ -659,6 +660,16 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     vscode: 'Mod+Shift+C',
     jetbrains: 'Mod+Shift+C',
     vim: 'g c',
+  },
+  {
+    action: 'REVEAL_IN_TREE',
+    label: 'Reveal Current Table in Sidebar',
+    group: 'Navigation',
+    global: true,
+    location: 'global',
+    vscode: 'Mod+Shift+J',
+    jetbrains: 'Alt+F1',
+    vim: 'g o',
   },
 ];
 
