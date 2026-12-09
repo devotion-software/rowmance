@@ -55,7 +55,9 @@
   let matchMode = $state<MatchMode>((saved.matchMode as MatchMode) ?? 'normal');
   let filterDbTypes = $state<DbType[]>((saved.filterDbTypes as DbType[]) ?? []);
   let filterAccess = $state<AccessFilter>((saved.filterAccess as AccessFilter) ?? null);
-  let filterConnected = $state<ConnectedFilter>((saved.filterConnected as ConnectedFilter) ?? 'all');
+  let filterConnected = $state<ConnectedFilter>(
+    (saved.filterConnected as ConnectedFilter) ?? 'all',
+  );
   let filterGroups = $state<string[]>((saved.filterGroups as string[]) ?? []);
   let filtersExpanded = $state<boolean>((saved.filtersExpanded as boolean) ?? true);
   let excludedDbs = $state<string[]>((saved.excludedDbs as string[]) ?? []);
@@ -258,68 +260,135 @@
 
   // ── Fuse instances ─────────────────────────────────────────────────────────
 
+  const connectionDocs = $derived(
+    connections.profiles
+      .filter((p) => matchesConnectionFilters(p.dbType, p.readOnly, p.groupId, p.id))
+      .map((p) => ({
+        kind: 'connection' as const,
+        id: p.id,
+        name: p.name,
+        dbType: p.dbType,
+        color: p.color,
+      })),
+  );
   const fuseConnections = $derived(
-    new Fuse(
-      connections.profiles
-        .filter((p) => matchesConnectionFilters(p.dbType, p.readOnly, p.groupId, p.id))
-        .map((p) => ({
-          kind: 'connection' as const,
-          id: p.id,
-          name: p.name,
-          dbType: p.dbType,
-          color: p.color,
-        })),
-      { keys: ['name', 'dbType'], includeScore: true, ...fuseOptions },
-    ),
+    new Fuse(connectionDocs, { keys: ['name', 'dbType'], includeScore: true, ...fuseOptions }),
   );
 
+  const databaseDocs = $derived(
+    databaseEntries.filter(
+      (e) =>
+        matchesConnectionFilters(
+          e.connectionDbType,
+          e.connectionReadOnly,
+          e.connectionGroupId,
+          e.connectionId,
+        ) && !matchesExcludePattern(e.database, excludedDbs),
+    ),
+  );
   const fuseDatabases = $derived(
-    new Fuse(
-      databaseEntries.filter(
-        (e) =>
-          matchesConnectionFilters(e.connectionDbType, e.connectionReadOnly, e.connectionGroupId, e.connectionId) &&
-          !matchesExcludePattern(e.database, excludedDbs),
-      ),
-      { keys: ['database', 'connectionName'], includeScore: true, ...fuseOptions },
-    ),
+    new Fuse(databaseDocs, {
+      keys: ['database', 'connectionName'],
+      includeScore: true,
+      ...fuseOptions,
+    }),
   );
 
+  const schemaDocs = $derived(
+    schemaEntries.filter(
+      (e) =>
+        matchesConnectionFilters(
+          e.connectionDbType,
+          e.connectionReadOnly,
+          e.connectionGroupId,
+          e.connectionId,
+        ) && !matchesExcludePattern(e.instanceDb, excludedDbs),
+    ),
+  );
   const fuseSchemas = $derived(
-    new Fuse(
-      schemaEntries.filter(
-        (e) =>
-          matchesConnectionFilters(e.connectionDbType, e.connectionReadOnly, e.connectionGroupId, e.connectionId) &&
-          !matchesExcludePattern(e.instanceDb, excludedDbs),
-      ),
-      { keys: ['schema', 'instanceDb', 'connectionName'], includeScore: true, ...fuseOptions },
-    ),
+    new Fuse(schemaDocs, {
+      keys: ['schema', 'instanceDb', 'connectionName'],
+      includeScore: true,
+      ...fuseOptions,
+    }),
   );
 
+  const tableDocs = $derived(
+    tableEntries.filter(
+      (e) =>
+        matchesConnectionFilters(
+          e.connectionDbType,
+          e.connectionReadOnly,
+          e.connectionGroupId,
+          e.connectionId,
+        ) &&
+        !matchesExcludePattern(e.database, excludedDbs) &&
+        !(e.instanceDb && matchesExcludePattern(e.instanceDb, excludedDbs)) &&
+        !matchesExcludePattern(e.name, excludedTables),
+    ),
+  );
   const fuseTables = $derived(
-    new Fuse(
-      tableEntries.filter(
-        (e) =>
-          matchesConnectionFilters(e.connectionDbType, e.connectionReadOnly, e.connectionGroupId, e.connectionId) &&
-          !matchesExcludePattern(e.database, excludedDbs) &&
-          !(e.instanceDb && matchesExcludePattern(e.instanceDb, excludedDbs)) &&
-          !matchesExcludePattern(e.name, excludedTables),
-      ),
-      { keys: ['name', 'database', 'connectionName'], includeScore: true, ...fuseOptions },
-    ),
+    new Fuse(tableDocs, {
+      keys: ['name', 'database', 'connectionName'],
+      includeScore: true,
+      ...fuseOptions,
+    }),
   );
 
-  const fuseColumns = $derived(
-    new Fuse(
-      columnEntries.filter(
-        (e) =>
-          matchesConnectionFilters(e.connectionDbType, e.connectionReadOnly, e.connectionGroupId, e.connectionId) &&
-          !matchesExcludePattern(e.database, excludedDbs) &&
-          !(e.instanceDb && matchesExcludePattern(e.instanceDb, excludedDbs)) &&
-          !matchesExcludePattern(e.table, excludedTables),
-      ),
-      { keys: ['name', 'dataType', 'table'], includeScore: true, ...fuseOptions },
+  const columnDocs = $derived(
+    columnEntries.filter(
+      (e) =>
+        matchesConnectionFilters(
+          e.connectionDbType,
+          e.connectionReadOnly,
+          e.connectionGroupId,
+          e.connectionId,
+        ) &&
+        !matchesExcludePattern(e.database, excludedDbs) &&
+        !(e.instanceDb && matchesExcludePattern(e.instanceDb, excludedDbs)) &&
+        !matchesExcludePattern(e.table, excludedTables),
     ),
   );
+  const fuseColumns = $derived(
+    new Fuse(columnDocs, {
+      keys: ['name', 'dataType', 'table'],
+      includeScore: true,
+      ...fuseOptions,
+    }),
+  );
+
+  /**
+   * Fuse penalises long names and matches far from the start, so an exact
+   * substring such as "official" in "fixture_match_official" could rank below
+   * fuzzy near-misses and fall outside the result limit. Names that contain the
+   * query come first (prefix matches before the rest, shorter names first),
+   * then Fuse's own ranking.
+   */
+  function searchRanked<T>(
+    fuse: Fuse<T>,
+    docs: T[],
+    q: string,
+    nameOf: (_doc: T) => string,
+    limit: number,
+  ): T[] {
+    const ql = q.toLowerCase();
+    const substring = docs
+      .filter((d) => nameOf(d).toLowerCase().includes(ql))
+      .sort((a, b) => {
+        const an = nameOf(a).toLowerCase();
+        const bn = nameOf(b).toLowerCase();
+        const ap = an.startsWith(ql) ? 0 : 1;
+        const bp = bn.startsWith(ql) ? 0 : 1;
+        return ap - bp || an.length - bn.length;
+      });
+    const seen = new Set(substring);
+    const out = [...substring];
+    for (const r of fuse.search(q)) {
+      if (out.length >= limit) break;
+      if (!seen.has(r.item)) out.push(r.item);
+    }
+    return out.slice(0, limit);
+  }
 
   // ── Filtered results ───────────────────────────────────────────────────────
 
@@ -344,18 +413,20 @@
 
     const results: ResultItem[] = [];
     if (wantsKind('connection'))
-      for (const r of fuseConnections.search(q).slice(0, 3)) results.push(r.item);
+      for (const item of searchRanked(fuseConnections, connectionDocs, q, (d) => d.name, 3))
+        results.push(item);
     if (wantsKind('database'))
-      for (const r of fuseDatabases.search(q).slice(0, 5))
-        results.push({ kind: 'database', ...r.item });
+      for (const item of searchRanked(fuseDatabases, databaseDocs, q, (d) => d.database, 5))
+        results.push({ kind: 'database', ...item });
     if (wantsKind('schema'))
-      for (const r of fuseSchemas.search(q).slice(0, 5))
-        results.push({ kind: 'schema', ...r.item });
+      for (const item of searchRanked(fuseSchemas, schemaDocs, q, (d) => d.schema, 5))
+        results.push({ kind: 'schema', ...item });
     if (wantsKind('table'))
-      for (const r of fuseTables.search(q).slice(0, 8)) results.push({ kind: 'table', ...r.item });
+      for (const item of searchRanked(fuseTables, tableDocs, q, (d) => d.name, 8))
+        results.push({ kind: 'table', ...item });
     if (wantsKind('column'))
-      for (const r of fuseColumns.search(q).slice(0, 8))
-        results.push({ kind: 'column', ...r.item });
+      for (const item of searchRanked(fuseColumns, columnDocs, q, (d) => d.name, 8))
+        results.push({ kind: 'column', ...item });
     return results.slice(0, 30);
   });
 
@@ -631,7 +702,11 @@
             >
           {/each}
         </div>
-        <div role="group" aria-label="Filter by connection status" class="filter-group filter-group--right">
+        <div
+          role="group"
+          aria-label="Filter by connection status"
+          class="filter-group filter-group--right"
+        >
           {#each connectedOptions as opt}
             <button
               class="filter-chip"
