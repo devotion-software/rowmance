@@ -1090,6 +1090,18 @@
 
   const currentColumns = $derived<ColumnMeta[]>(result?.columns ?? []);
 
+  // Relation flags are set when the data loads; re-check virtual relations here
+  // so one added from this tab makes its column navigable straight away.
+  const tableColumns = $derived<ColumnMeta[]>(
+    currentColumns.map((col) =>
+      col.isForeignKey ||
+      (!vrStore.hasForwardFrom(connectionId, database, table, col.name) &&
+        !vrStore.hasPolymorphicValueColumn(connectionId, database, table, col.name))
+        ? col
+        : { ...col, isForeignKey: true },
+    ),
+  );
+
   // ── Export state ───────────────────────────────────────────────────────────
 
   let exportTableName = $state('');
@@ -2329,7 +2341,7 @@
       {#key tableKey}
         <DataTable
           bind:this={dataTableRef}
-          columns={result.columns}
+          columns={tableColumns}
           rows={result.rows}
           totalRows={result.totalRows}
           searchTerm={localSearchTerm || undefined}
