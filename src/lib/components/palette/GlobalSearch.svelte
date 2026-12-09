@@ -359,21 +359,31 @@
 
   const MAX_RESULTS = 500;
 
+  // The connection of the focused tab, if it has one; its results are listed first.
+  const currentConnectionId = $derived.by<string | null>(() => {
+    const content = panels.focusedPanel.content;
+    return 'connectionId' in content ? content.connectionId : null;
+  });
+
   /**
    * Fuse penalises long names and matches far from the start, so an exact
    * substring such as "official" in "fixture_match_official" could rank below
    * fuzzy near-misses and fall outside the result limit. Names that contain the
    * query come first (prefix matches before the rest, shorter names first),
-   * then Fuse's own ranking.
+   * then Fuse's own ranking. Within each of those, results from the connection
+   * the focused tab is on come first.
    */
   function searchRanked<T>(
     fuse: Fuse<T>,
     docs: T[],
     q: string,
     nameOf: (_doc: T) => string,
+    connectionOf: (_doc: T) => string,
     limit = MAX_RESULTS,
   ): T[] {
     const ql = q.toLowerCase();
+    const current = currentConnectionId;
+    const rankConn = (d: T) => (current !== null && connectionOf(d) === current ? 0 : 1);
     const substring = docs
       .filter((d) => nameOf(d).toLowerCase().includes(ql))
       .sort((a, b) => {
@@ -381,15 +391,17 @@
         const bn = nameOf(b).toLowerCase();
         const ap = an.startsWith(ql) ? 0 : 1;
         const bp = bn.startsWith(ql) ? 0 : 1;
-        return ap - bp || an.length - bn.length;
+        return rankConn(a) - rankConn(b) || ap - bp || an.length - bn.length;
       });
     const seen = new Set(substring);
-    const out = [...substring];
+    const fuzzy: T[] = [];
     for (const r of fuse.search(q)) {
-      if (out.length >= limit) break;
-      if (!seen.has(r.item)) out.push(r.item);
+      if (substring.length + fuzzy.length >= limit) break;
+      if (!seen.has(r.item)) fuzzy.push(r.item);
     }
-    return out.slice(0, limit);
+    // Array.sort is stable, so Fuse's order is kept within each connection group.
+    fuzzy.sort((a, b) => rankConn(a) - rankConn(b));
+    return [...substring, ...fuzzy].slice(0, limit);
   }
 
   // ── Filtered results ───────────────────────────────────────────────────────
@@ -415,19 +427,49 @@
 
     const results: ResultItem[] = [];
     if (wantsKind('connection'))
-      for (const item of searchRanked(fuseConnections, connectionDocs, q, (d) => d.name))
+      for (const item of searchRanked(
+        fuseConnections,
+        connectionDocs,
+        q,
+        (d) => d.name,
+        (d) => d.id,
+      ))
         results.push(item);
     if (wantsKind('database'))
-      for (const item of searchRanked(fuseDatabases, databaseDocs, q, (d) => d.database))
+      for (const item of searchRanked(
+        fuseDatabases,
+        databaseDocs,
+        q,
+        (d) => d.database,
+        (d) => d.connectionId,
+      ))
         results.push({ kind: 'database', ...item });
     if (wantsKind('schema'))
-      for (const item of searchRanked(fuseSchemas, schemaDocs, q, (d) => d.schema))
+      for (const item of searchRanked(
+        fuseSchemas,
+        schemaDocs,
+        q,
+        (d) => d.schema,
+        (d) => d.connectionId,
+      ))
         results.push({ kind: 'schema', ...item });
     if (wantsKind('table'))
-      for (const item of searchRanked(fuseTables, tableDocs, q, (d) => d.name))
+      for (const item of searchRanked(
+        fuseTables,
+        tableDocs,
+        q,
+        (d) => d.name,
+        (d) => d.connectionId,
+      ))
         results.push({ kind: 'table', ...item });
     if (wantsKind('column'))
-      for (const item of searchRanked(fuseColumns, columnDocs, q, (d) => d.name))
+      for (const item of searchRanked(
+        fuseColumns,
+        columnDocs,
+        q,
+        (d) => d.name,
+        (d) => d.connectionId,
+      ))
         results.push({ kind: 'column', ...item });
     // Everything that matches, capped only so a very broad query stays responsive.
     return results.slice(0, MAX_RESULTS);
