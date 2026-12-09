@@ -632,6 +632,8 @@ export interface AppSettings {
   aiDataSampleRows: number;
   /** Show a warning in the AI panel when the context level is 'none'. */
   aiWarnNoContext: boolean;
+  /** Remind the user to review AI-generated SQL before running it. */
+  aiWarnCheckQueries: boolean;
   /** Highlight rows that appear to be soft-deleted based on column values. */
   softDeleteHighlight: boolean;
   /** Strike through text in soft-deleted rows. */
@@ -704,6 +706,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aiContextLevel: 'none',
   aiDataSampleRows: 3,
   aiWarnNoContext: true,
+  aiWarnCheckQueries: true,
   softDeleteHighlight: true,
   softDeleteStrikethrough: true,
   softDeleteConditions: [

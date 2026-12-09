@@ -12,6 +12,7 @@
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
   import CloseIcon from '$lib/components/icons/CloseIcon.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
+  import AiQueryCheckWarning from '$lib/components/ai/AiQueryCheckWarning.svelte';
 
   interface Props {
     mode: 'generate' | 'explain';
@@ -166,6 +167,7 @@
   {#if result}
     <div class="ai-result">
       {#if mode === 'generate'}
+        <AiQueryCheckWarning />
         <pre class="ai-result-text"><SqlHighlight sql={result} /></pre>
       {:else}
         <p class="ai-result-text ai-result-text--plain">{result}</p>

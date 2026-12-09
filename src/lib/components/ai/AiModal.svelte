@@ -6,6 +6,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import Modal from '$lib/components/Modal.svelte';
+  import AiQueryCheckWarning from '$lib/components/ai/AiQueryCheckWarning.svelte';
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
   import {
@@ -386,6 +387,7 @@
       {:else if result}
         <div class="ai-response">
           {#if props.mode === 'generate' && looksLikeSql(result)}
+            <AiQueryCheckWarning />
             <pre class="ai-result"><SqlHighlight sql={stripSqlCodeFence(result)} /></pre>
             <CopyButton text={stripSqlCodeFence(result)} />
           {:else}

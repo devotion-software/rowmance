@@ -108,6 +108,7 @@
       'aiContextLevel',
       'aiDataSampleRows',
       'aiWarnNoContext',
+      'aiWarnCheckQueries',
     ],
   };
 
@@ -1656,6 +1657,19 @@
               />
             </div>
           {/if}
+
+          <div class="setting-row">
+            <div class="setting-label">
+              <span class="label-text">Warn to Check AI Queries</span>
+              <span class="label-hint"
+                >Show a reminder to review AI-generated SQL before running it</span
+              >
+            </div>
+            <Checkbox
+              checked={settings.aiWarnCheckQueries}
+              onchange={(c) => update('aiWarnCheckQueries', c)}
+            />
+          </div>
 
           {#if settings.aiContextLevel === 'structure_and_data'}
             <div class="setting-row">

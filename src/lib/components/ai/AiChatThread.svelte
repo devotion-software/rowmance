@@ -31,6 +31,7 @@
   import Select from '$lib/components/ui/Select.svelte';
   import ChatCodeBlock from '$lib/components/ai/ChatCodeBlock.svelte';
   import ConnectionPickerDialog from '$lib/components/ai/ConnectionPickerDialog.svelte';
+  import AiQueryCheckWarning from '$lib/components/ai/AiQueryCheckWarning.svelte';
 
   interface Props {
     conversationId: string;
@@ -79,6 +80,12 @@
     !conversationId ? null : isDraft ? draftConversation : aiChat.getById(conversationId) ?? null,
   );
   const messages = $derived(isDraft ? [] : aiChat.getMessages(conversationId));
+  // Show the "check AI queries" reminder once any reply contains SQL.
+  const hasSqlReply = $derived(
+    messages.some(
+      (m) => m.role !== 'user' && (looksLikeSql(m.content) || /```\s*sql\b/i.test(m.content)),
+    ),
+  );
 
   let threadBodyEl = $state<HTMLDivElement | undefined>(undefined);
 
@@ -427,6 +434,9 @@
   {/if}
 
   <div class="thread-body" bind:this={threadBodyEl}>
+    {#if hasSqlReply}
+      <AiQueryCheckWarning />
+    {/if}
     {#each messages as message (message.id)}
       {#if message.role === 'user'}
         <div class="thread-question">{message.content}</div>
