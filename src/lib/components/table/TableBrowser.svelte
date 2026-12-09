@@ -236,6 +236,7 @@
     }),
   );
   let showFilterEditor = $state(false);
+  let filterEditorInitialMode = $state<'builder' | 'sql' | undefined>(undefined);
   let filterButtonEl = $state<HTMLButtonElement | null>(null);
   let filterEditorTop = $state(0);
   let filterEditorLeft = $state(0);
@@ -857,7 +858,8 @@
     }));
   });
 
-  function openFilterEditor(): void {
+  function openFilterEditor(mode?: 'builder' | 'sql'): void {
+    filterEditorInitialMode = mode;
     if (filterButtonEl) {
       const rect = filterButtonEl.getBoundingClientRect();
       filterEditorTop = rect.bottom + 4;
@@ -1660,6 +1662,12 @@
       case 'TABLE_GO_TO_ROW':
         showGoToRowModal = true;
         break;
+      case 'TABLE_OPEN_FILTERS':
+        openFilterEditor();
+        break;
+      case 'TABLE_OPEN_SQL_FILTER':
+        openFilterEditor('sql');
+        break;
       case 'TABLE_CLEAR_FILTERS':
         if (filterStateIsActive(filterEditorState)) clearFilters();
         break;
@@ -1817,7 +1825,7 @@
       class="refresh-button"
       class:refresh-button--labeled={filterStateIsActive(filterEditorState)}
       class:filter-active={filterStateIsActive(filterEditorState)}
-      onclick={openFilterEditor}
+      onclick={() => openFilterEditor()}
       title="Filters"
       aria-label="Filters"
       aria-expanded={showFilterEditor}
@@ -2150,7 +2158,7 @@
     <div class="filter-summary-bar">
       <button
         class="fsb-content"
-        onclick={openFilterEditor}
+        onclick={() => openFilterEditor()}
         title="Click to edit filters"
         aria-label="Edit active filters"
       >
@@ -2486,6 +2494,7 @@
         dialectInfo={dialect ?? defaultDialectInfo}
         tableName={table}
         schemaName={database}
+        initialMode={filterEditorInitialMode}
         onApply={(newState) => {
           filterEditorState = newState;
           page = 1;

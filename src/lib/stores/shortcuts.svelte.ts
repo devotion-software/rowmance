@@ -36,6 +36,8 @@ export type ShortcutAction =
   | 'TABLE_FILTER_BY_PK'
   | 'TABLE_GO_TO_ROW'
   | 'TABLE_CLEAR_FILTERS'
+  | 'TABLE_OPEN_FILTERS'
+  | 'TABLE_OPEN_SQL_FILTER'
   | 'PAGE_NEXT'
   | 'PAGE_PREV'
   | 'COMMAND_PALETTE'
@@ -485,6 +487,26 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     vscode: 'Mod+L',
     jetbrains: 'Mod+L',
     vim: 'g n',
+  },
+  {
+    action: 'TABLE_OPEN_FILTERS',
+    label: 'Open Filters',
+    group: 'Table View',
+    global: false,
+    location: 'table-view',
+    vscode: 'Mod+Alt+F',
+    jetbrains: 'Mod+Alt+F',
+    vim: 'g f',
+  },
+  {
+    action: 'TABLE_OPEN_SQL_FILTER',
+    label: 'Open Filters (SQL)',
+    group: 'Table View',
+    global: false,
+    location: 'table-view',
+    vscode: 'Mod+Alt+Shift+F',
+    jetbrains: 'Mod+Alt+Shift+F',
+    vim: 'g F',
   },
   {
     action: 'TABLE_CLEAR_FILTERS',
