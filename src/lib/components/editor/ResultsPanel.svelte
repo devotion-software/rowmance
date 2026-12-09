@@ -3,7 +3,17 @@
   import type { QueryResult } from '$lib/types';
   import type { ColumnMeta } from '$lib/types';
   import Loader from '$lib/components/ui/Loader.svelte';
-  import DataTable, { type PageInfo } from '$lib/components/table/DataTable.svelte';
+  import DataTable, {
+    type PageInfo,
+    type QuickViewData,
+  } from '$lib/components/table/DataTable.svelte';
+  import { listForeignKeys } from '$lib/tauri/schema';
+  import { useVirtualRelations } from '$lib/stores/virtualRelations.svelte';
+  import { resultColumnSources } from '$lib/utils/resultColumnSources';
+  import { relationTargets, type RelationTarget } from '$lib/utils/relationTargets';
+  import { openRelationTarget, fetchRelationQuickView } from '$lib/utils/relationNav';
+  import { pickRelationTarget } from '$lib/stores/relationPicker.svelte';
+  import type { ForeignKeyInfo } from '$lib/types';
   import ChevronIcon from '$lib/components/icons/ChevronIcon.svelte';
   import ChevronDoubleIcon from '$lib/components/icons/ChevronDoubleIcon.svelte';
   import ColumnPicker from '$lib/components/table/ColumnPicker.svelte';
@@ -232,6 +242,106 @@
   });
 
   let canSave = $derived(canEdit && detectedTable !== null && !!detectedDatabase);
+
+  // ── Foreign-key / virtual-relation navigation ─────────────────────────────
+  // Result columns that come straight from a table column (see
+  // resultColumnSources) get the same cmd-click / cmd-shift-click as the table view.
+
+  const vrStore = useVirtualRelations();
+
+  const columnSources = $derived.by(() => {
+    const stmt = statements[activeTab];
+    if (!stmt || !result || !connectionId) return new Map();
+    return resultColumnSources(
+      stmt,
+      result.columns.map((c) => c.name),
+    );
+  });
+
+  // FKs per source table, keyed "db\u0000table".
+  let sourceForeignKeys = $state<Map<string, ForeignKeyInfo[]>>(new Map());
+
+  function sourceDb(src: { database: string | null }): string {
+    return src.database ?? database ?? '';
+  }
+
+  $effect(() => {
+    const sources = columnSources;
+    const connId = connectionId;
+    const instance = instanceDb;
+    if (!connId || sources.size === 0) {
+      sourceForeignKeys = new Map();
+      return;
+    }
+    const keys = [...new Set([...sources.values()].map((s) => `${sourceDb(s)}\u0000${s.table}`))];
+    let cancelled = false;
+    Promise.all(
+      keys.map(async (key) => {
+        const [db, table] = key.split('\u0000');
+        const fks = await listForeignKeys(connId, db, table, instance).catch(() => []);
+        return [key, fks] as const;
+      }),
+    ).then((entries) => {
+      if (!cancelled) sourceForeignKeys = new Map(entries);
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  function columnTargets(colName: string, row: Record<string, CellValue>): RelationTarget[] {
+    const src = columnSources.get(colName);
+    if (!src || !connectionId) return [];
+    const db = sourceDb(src);
+    // Re-key the row by the source table's own column names (polymorphic
+    // relations look up their type column by name).
+    const sourceRow: Record<string, CellValue> = {};
+    for (const [name, other] of columnSources) {
+      if (other.table === src.table && sourceDb(other) === db) sourceRow[other.column] = row[name];
+    }
+    return relationTargets(
+      { connectionId, database: db, table: src.table, column: src.column, row: sourceRow },
+      sourceForeignKeys.get(`${db}\u0000${src.table}`) ?? [],
+      vrStore.relations,
+      vrStore.polymorphicRelations,
+    );
+  }
+
+  // Mark columns that can link anywhere so DataTable shows them as links.
+  const navColumns = $derived.by(() => {
+    if (!result) return [];
+    return result.columns.map((col) => {
+      const src = columnSources.get(col.name);
+      if (!src || !connectionId) return col;
+      const db = sourceDb(src);
+      const linkable =
+        (sourceForeignKeys.get(`${db}\u0000${src.table}`) ?? []).some((fk) =>
+          fk.columns.includes(src.column),
+        ) ||
+        vrStore.hasForwardFrom(connectionId, db, src.table, src.column) ||
+        vrStore.hasPolymorphicValueColumn(connectionId, db, src.table, src.column);
+      return linkable ? { ...col, isForeignKey: true } : col;
+    });
+  });
+
+  async function handleResultFkClick(
+    colName: string,
+    value: CellValue,
+    row: Record<string, CellValue>,
+  ): Promise<void> {
+    const target = await pickRelationTarget(columnTargets(colName, row));
+    if (target) await openRelationTarget(target, value);
+  }
+
+  async function handleResultFkQuickView(
+    colName: string,
+    value: CellValue,
+    row: Record<string, CellValue>,
+  ): Promise<QuickViewData | null> {
+    const target = await pickRelationTarget(columnTargets(colName, row));
+    if (!target || !connectionId) return null;
+    return fetchRelationQuickView(target, value, { connectionId, instanceDb });
+  }
 
   function handleCellSelect(colIndex: number, row: CellValue[]): void {
     if (!result || !connectionId || !detectedTable || !detectedDatabase) return;
@@ -793,7 +903,7 @@
       <div class="table-wrapper">
         {#key tableKey}
           <DataTable
-            columns={result.columns}
+            columns={navColumns}
             rows={displayRows}
             totalRows={displayRows.length}
             bind:pageIndex
@@ -821,6 +931,9 @@
             database={detectedDatabase ?? undefined}
             onCellSelect={detectedTable ? handleCellSelect : undefined}
             onRowSelect={detectedTable ? handleRowSelect : undefined}
+            onForeignKeyClick={handleResultFkClick}
+            onForeignKeyQuickView={handleResultFkQuickView}
+            isForeignKeyNavigable={(col, _v, row) => columnTargets(col, row).length > 0}
           />
         {/key}
       </div>
