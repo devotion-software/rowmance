@@ -389,8 +389,15 @@
   let noPkWarnDismissed = $state(localStorage.getItem(NO_PK_WARN_KEY) === 'true');
   let connectionReadOnly = $derived(connections.getById(connectionId)?.readOnly ?? false);
 
+  // False when the last load couldn't read the column metadata: the PK flags are
+  // then unknown, so don't claim the table has no primary key.
+  let schemaLoaded = $state(true);
+
   const tableHasNoPk = $derived(
-    result !== null && result.columns.length > 0 && result.columns.every((c) => !c.isPrimaryKey),
+    schemaLoaded &&
+      result !== null &&
+      result.columns.length > 0 &&
+      result.columns.every((c) => !c.isPrimaryKey),
   );
 
   const showNoPkWarning = $derived(tableHasNoPk && !connectionReadOnly && !noPkWarnDismissed);
@@ -1012,6 +1019,7 @@
       });
       foreignKeys = snapshot.foreignKeys;
       unfilteredTotal = snapshot.unfilteredTotal;
+      schemaLoaded = snapshot.schemaLoaded;
       if (snapshot.error) {
         error = snapshot.error;
         result = null;

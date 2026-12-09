@@ -40,6 +40,11 @@ export interface TableSnapshot {
   error: string | null;
   unfilteredTotal: number | null;
   foreignKeys: ForeignKeyInfo[];
+  /**
+   * False when the column metadata couldn't be loaded, so primary-key, type and
+   * foreign-key flags on `result.columns` are unknown rather than "none".
+   */
+  schemaLoaded: boolean;
 }
 
 function quoteIdentifierFor(name: string, dialect: DialectInfo | undefined): string {
@@ -132,12 +137,18 @@ export async function fetchTableSnapshot(params: TableSnapshotParams): Promise<T
   const schemaKey = `${connectionId}:${database}:${table}`;
   const fetchFreshSchema = () =>
     Promise.all([
-      listColumns(connectionId, database, table, instanceDb).catch((): ColumnInfo[] => []),
+      listColumns(connectionId, database, table, instanceDb).catch((err): ColumnInfo[] => {
+        console.warn('[tableSnapshot] listColumns failed', schemaKey, err);
+        return [];
+      }),
       listIndexes(connectionId, database, table, instanceDb).catch((): IndexInfo[] => []),
       listForeignKeys(connectionId, database, table, instanceDb).catch((): ForeignKeyInfo[] => []),
     ]).then(([columns, indexes, fks]) => {
       const schema = { columns, indexes, foreignKeys: fks };
-      tableSchemaCache.set(schemaKey, schema);
+      // Don't cache a failed (empty) column lookup: it would mark every column
+      // as "not a primary key" for the rest of the session, while the Structure
+      // tab (which looks the columns up itself) still shows the real key.
+      if (columns.length > 0) tableSchemaCache.set(schemaKey, schema);
       return schema;
     });
 
@@ -191,18 +202,30 @@ export async function fetchTableSnapshot(params: TableSnapshotParams): Promise<T
     unfilteredTotal = null;
   }
 
+  const schemaLoaded = schemaColumns.length > 0;
+
   if (queryResult.error) {
-    return { result: null, error: queryResult.error, unfilteredTotal, foreignKeys: fks };
+    return {
+      result: null,
+      error: queryResult.error,
+      unfilteredTotal,
+      foreignKeys: fks,
+      schemaLoaded,
+    };
   }
 
-  if (schemaColumns.length > 0) {
+  if (schemaLoaded) {
     const vrStore = useVirtualRelations();
     const schemaMap = new Map(schemaColumns.map((c) => [c.name, c]));
+    // Result column names can differ in case from information_schema's (e.g.
+    // lower_case_table_names / case-folding drivers), so fall back to a
+    // case-insensitive match rather than treating the column as unknown.
+    const schemaMapLower = new Map(schemaColumns.map((c) => [c.name.toLowerCase(), c]));
     const uniqueColNames = new Set(
       indexes.filter((idx) => idx.unique).flatMap((idx) => idx.columns),
     );
     queryResult.columns = queryResult.columns.map((col) => {
-      const s = schemaMap.get(col.name);
+      const s = schemaMap.get(col.name) ?? schemaMapLower.get(col.name.toLowerCase());
       return {
         ...col,
         dataType: s?.dataType ?? col.dataType,
@@ -224,11 +247,14 @@ export async function fetchTableSnapshot(params: TableSnapshotParams): Promise<T
       ? { ...queryResult, totalRows: previousTotalRows }
       : queryResult;
 
-  tableDataCache.set(`${connectionId}:${database}:${table}`, {
-    result: displayResult,
-    unfilteredTotal,
-    foreignKeys: fks,
-  });
+  // Only cache data whose column flags are known, so revisiting the tab refetches.
+  if (schemaLoaded) {
+    tableDataCache.set(`${connectionId}:${database}:${table}`, {
+      result: displayResult,
+      unfilteredTotal,
+      foreignKeys: fks,
+    });
+  }
 
-  return { result: displayResult, error: null, unfilteredTotal, foreignKeys: fks };
+  return { result: displayResult, error: null, unfilteredTotal, foreignKeys: fks, schemaLoaded };
 }
