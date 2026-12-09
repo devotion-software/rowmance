@@ -4,11 +4,18 @@
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
   import { useRevert, type RevertEntry, type RevertRowChange } from '$lib/stores/revert.svelte';
   import { usePanels } from '$lib/stores/panels.svelte';
+  import { useConnections } from '$lib/stores/connections.svelte';
   import { executeMultiQuery } from '$lib/tauri/query';
+  import {
+    beginTransaction,
+    commitTransaction,
+    rollbackTransaction,
+  } from '$lib/tauri/transactions';
   import { errorMessage } from '$lib/utils/errors';
 
   const revert = useRevert();
   const panels = usePanels();
+  const connections = useConnections();
 
   let expandedIds = $state<Set<string>>(new Set());
   let revertingId = $state<string | null>(null);
@@ -44,6 +51,31 @@
     close();
   }
 
+  /**
+   * Run one entry's revert SQL atomically: in its own transaction, rolled back if
+   * any statement fails. Inside a transaction the user already has open, the
+   * statements just join it (the user commits or rolls back as usual).
+   */
+  async function runRevert(entry: RevertEntry): Promise<void> {
+    const ownTx = !connections.isTransactionActive(entry.connectionId);
+    if (ownTx) await beginTransaction(entry.connectionId, entry.database || undefined);
+    try {
+      const results = await executeMultiQuery(
+        entry.connectionId,
+        entry.revertSql,
+        entry.database || null,
+      );
+      // executeMultiQuery reports a failed statement in its result rather than throwing.
+      const failed = results.find((r) => r.error);
+      if (failed) throw new Error(failed.error ?? 'Revert failed');
+      if (ownTx) await commitTransaction(entry.connectionId);
+    } catch (err) {
+      if (ownTx) await rollbackTransaction(entry.connectionId).catch(() => {});
+      throw err;
+    }
+    revert.markReverted(entry.id);
+  }
+
   async function revertEntry(entry: RevertEntry) {
     if (!entry.revertSql || entry.reverted || revertingId) return;
     revertingId = entry.id;
@@ -51,13 +83,38 @@
     delete errs[entry.id];
     revertErrors = errs;
     try {
-      await executeMultiQuery(entry.connectionId, entry.revertSql, entry.database || null);
-      revert.markReverted(entry.id);
+      await runRevert(entry);
     } catch (err) {
       revertErrors = { ...revertErrors, [entry.id]: errorMessage(err) };
+      expandedIds = new Set([...expandedIds, entry.id]);
     } finally {
       revertingId = null;
     }
+  }
+
+  const revertable = $derived(revert.entries.filter((e) => e.revertSql && !e.reverted));
+
+  /**
+   * Revert everything, newest change first, so later changes that depend on
+   * earlier ones (e.g. a child row inserted after its parent) are undone first.
+   * Stops at the first failure, leaving older changes in place.
+   */
+  async function revertAll() {
+    if (revertingId) return;
+    const ordered = [...revertable].sort(
+      (a, b) => new Date(b.executedAt).getTime() - new Date(a.executedAt).getTime(),
+    );
+    for (const entry of ordered) {
+      revertingId = entry.id;
+      try {
+        await runRevert(entry);
+      } catch (err) {
+        revertErrors = { ...revertErrors, [entry.id]: errorMessage(err) };
+        expandedIds = new Set([...expandedIds, entry.id]);
+        break;
+      }
+    }
+    revertingId = null;
   }
 
   function formatValue(val: unknown, isRemoved = false, isAdded = false): string {
@@ -109,6 +166,14 @@
         >{revert.entries.length} {revert.entries.length === 1 ? 'change' : 'changes'}</span
       >
       <div class="header-actions">
+        {#if revertable.length > 1}
+          <button
+            class="btn btn--danger"
+            onclick={revertAll}
+            disabled={!!revertingId}
+            title="Revert every change, newest first">Revert All</button
+          >
+        {/if}
         {#if revert.entries.length > 0}
           <button class="btn" onclick={() => revert.clear()}>Clear All</button>
         {/if}

@@ -59,6 +59,7 @@
   import { errorMessage } from '$lib/utils/errors';
   import { fetchTableSnapshot } from '$lib/utils/tableSnapshot';
   import { relationTargets, type RelationTarget } from '$lib/utils/relationTargets';
+  import { buildRevertSql } from '$lib/utils/revertSql';
   import { openRelationTarget, fetchRelationQuickView } from '$lib/utils/relationNav';
   import { pickRelationTarget } from '$lib/stores/relationPicker.svelte';
   import { useLiveView } from '$lib/stores/liveView.svelte';
@@ -453,44 +454,6 @@
     tableKey++;
   }
 
-  function buildRevertSql(db: string, tbl: string, rows: RevertRowChange[]): string {
-    const d = connections.getById(connectionId)?.dialectInfo;
-    const q = (name: string) => (d ? dialectQi(name, d) : `\`${name}\``);
-    const v = (val: unknown) => (d ? dialectFmtVal(val, d) : String(val ?? 'NULL'));
-    const target = d?.usesSchema ? `${q(db)}.${q(tbl)}` : q(tbl);
-    const lines: string[] = [];
-    for (const row of rows) {
-      if (row.operation === 'update') {
-        const set = row.columnChanges
-          .map((c) => `${q(c.column)} = ${v(c.previousValue)}`)
-          .join(', ');
-        const where = Object.entries(row.pkValues)
-          .map(([c, val]) => (val === null ? `${q(c)} IS NULL` : `${q(c)} = ${v(val)}`))
-          .join(' AND ');
-        if (set && where) lines.push(`UPDATE ${target} SET ${set} WHERE ${where};`);
-      } else if (row.operation === 'insert') {
-        const pkEntries = Object.entries(row.pkValues);
-        let where: string;
-        if (pkEntries.length > 0) {
-          where = pkEntries
-            .map(([c, val]) => (val === null ? `${q(c)} IS NULL` : `${q(c)} = ${v(val)}`))
-            .join(' AND ');
-        } else {
-          where = row.columnChanges
-            .filter((c) => c.newValue !== undefined && c.newValue !== null)
-            .map((c) => `${q(c.column)} = ${v(c.newValue)}`)
-            .join(' AND ');
-        }
-        if (where) lines.push(`DELETE FROM ${target} WHERE ${where};`);
-      } else if (row.operation === 'delete') {
-        const cols = row.columnChanges.map((c) => q(c.column)).join(', ');
-        const values = row.columnChanges.map((c) => v(c.previousValue)).join(', ');
-        lines.push(`INSERT INTO ${target} (${cols}) VALUES (${values});`);
-      }
-    }
-    return lines.join('\n');
-  }
-
   function buildChangesSql(
     db: string,
     tbl: string,
@@ -679,7 +642,12 @@
       }
       if (changesSql) recording.add(changesSql, connectionId, database);
       if (revertRows.length > 0 && revertStore.isRevertingConnection(connectionId)) {
-        const revertSql = buildRevertSql(database, table, revertRows);
+        const revertSql = buildRevertSql(
+          database,
+          table,
+          revertRows,
+          connections.getById(connectionId)?.dialectInfo ?? defaultDialectInfo,
+        );
         revertStore.add({
           id: crypto.randomUUID(),
           source: 'table',
