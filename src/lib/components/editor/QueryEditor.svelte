@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { onMount, onDestroy, untrack } from 'svelte';
   import {
     EditorView,
@@ -526,6 +527,7 @@
     isResizingEditor = true;
     resizerStartY = e.clientY;
     resizerStartPct = editorHeightPct;
+    suppressTextSelection();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   }
 

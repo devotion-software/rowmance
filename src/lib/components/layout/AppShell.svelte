@@ -4,6 +4,7 @@
   Handles horizontal resize of both sidebars via pointer-drag.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { onMount, untrack } from 'svelte';
   import { slide, fade } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
@@ -473,6 +474,7 @@
     dragging = target;
     dragStartX = event.clientX;
     dragStartWidth = target === 'left' ? leftWidth : rightWidth;
+    suppressTextSelection();
     (event.target as HTMLElement).setPointerCapture(event.pointerId);
   }
 

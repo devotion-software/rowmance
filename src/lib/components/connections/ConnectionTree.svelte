@@ -4,6 +4,7 @@
   Visual design matches Glass Workspace spec: chevron + color-dot-with-glow + name.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { useConnections } from '$lib/stores/connections.svelte';
   import { useTags } from '$lib/stores/tags.svelte';
   import { usePanels } from '$lib/stores/panels.svelte';
@@ -1641,6 +1642,7 @@
     }
 
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
 
     return () => {

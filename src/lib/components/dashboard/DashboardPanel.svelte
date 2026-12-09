@@ -3,6 +3,7 @@
   Auto-connects needed connections, displays widget grid.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { onMount, untrack } from 'svelte';
   import type { DashboardWidget } from '$lib/types';
   import { useDashboards } from '$lib/stores/dashboards.svelte';
@@ -239,6 +240,7 @@
       dragSwapTargetId = null;
     }
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
@@ -355,6 +357,7 @@
       resizePushPreview = new Map();
     }
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);

@@ -29,6 +29,7 @@
 </script>
 
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { untrack, tick } from 'svelte';
   import { executeQuery, executeSelection, saveTableChanges } from '$lib/tauri/query';
   import Loader from '$lib/components/ui/Loader.svelte';
@@ -178,6 +179,7 @@
     }
 
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);

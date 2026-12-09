@@ -3,6 +3,7 @@
   Fetches the DDL from the backend on mount and shows loading/error states.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { onMount } from 'svelte';
   import { EditorView } from '@codemirror/view';
   import { EditorState, type Extension } from '@codemirror/state';
@@ -70,6 +71,7 @@
       if (tabDrag.isDragging) tabDrag.end();
     }
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);

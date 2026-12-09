@@ -144,3 +144,10 @@ body.tab-dragging,
 body.tab-dragging * {
   cursor: grabbing !important;
 }
+
+/* Set while a custom drag is in progress (see suppressTextSelection). */
+:root.no-text-select,
+:root.no-text-select * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}

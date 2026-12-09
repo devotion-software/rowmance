@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import FolderPlusIcon from '$lib/components/icons/FolderPlusIcon.svelte';
   import PlusIcon from '$lib/components/icons/PlusIcon.svelte';
   import SavedQueryIcon from '$lib/components/icons/SavedQueryIcon.svelte';
@@ -400,6 +401,7 @@
       }
     }
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);

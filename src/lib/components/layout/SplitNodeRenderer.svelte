@@ -4,6 +4,7 @@
   with draggable resize dividers between children.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import SplitNodeRenderer from './SplitNodeRenderer.svelte';
   import type { SplitNode } from '$lib/types';
   import { usePanels } from '$lib/stores/panels.svelte';
@@ -68,6 +69,7 @@
     resizing = dividerIndex;
     resizeStartPos = node.direction === 'horizontal' ? e.clientX : e.clientY;
     resizeStartSizes = [...localSizes];
+    suppressTextSelection();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   }
 

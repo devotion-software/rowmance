@@ -4,6 +4,7 @@
   Right-clicking (or the ⋯ button) opens a context menu matching the sidebar tree.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { useConnections } from '$lib/stores/connections.svelte';
   import { useTags } from '$lib/stores/tags.svelte';
   import { usePanels } from '$lib/stores/panels.svelte';
@@ -360,6 +361,7 @@
     }
 
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
 
     return () => {

@@ -4,6 +4,7 @@
   Multiple splits: group headers per split with items beneath.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { usePanels, dirtyKeyForContent } from '$lib/stores/panels.svelte';
   import type { OpenItem } from '$lib/stores/panels.svelte';
   import { useTabDrag } from '$lib/stores/tabDragState.svelte';
@@ -111,6 +112,7 @@
     }
 
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
 
     return () => {

@@ -4,6 +4,7 @@
   inline cell editing with pending-change tracking.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { untrack, onMount, tick } from 'svelte';
   import type { ColumnMeta } from '$lib/types';
   import CtxMenuContainer from '$lib/components/ui/ContextMenu.svelte';
@@ -336,6 +337,7 @@
     }
 
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
 
     return () => {
@@ -603,6 +605,7 @@
     resizingColIndex = originalIndex;
     resizeStartX = e.clientX;
     resizeStartWidth = colWidths[originalIndex] ?? 120;
+    suppressTextSelection();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   }
 

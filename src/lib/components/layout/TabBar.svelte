@@ -3,6 +3,7 @@
   Shown when openItemsLocation === 'top'. Displays items for a single split.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { usePanels, dirtyKeyForContent } from '$lib/stores/panels.svelte';
   import type { OpenItem } from '$lib/stores/panels.svelte';
   import { useTabDrag } from '$lib/stores/tabDragState.svelte';
@@ -132,6 +133,7 @@
     }
 
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
 
     return () => {
