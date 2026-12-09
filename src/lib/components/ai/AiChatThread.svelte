@@ -459,8 +459,9 @@
             </div>
             <CopyButton text={stripSqlCodeFence(message.content)} />
           {:else}
+            {@const segments = parseMessageSegments(message.content)}
             <div class="thread-answer markdown-body">
-              {#each parseMessageSegments(message.content) as segment}
+              {#each segments as segment}
                 {#if segment.type === 'code'}
                   <ChatCodeBlock code={segment.code} lang={segment.lang} onOpenInEditor={openInQueryEditor} />
                 {:else}
@@ -468,7 +469,12 @@
                 {/if}
               {/each}
             </div>
-            <CopyButton text={message.content} />
+            <!-- A reply that is only code already has a copy button on each block. -->
+            {#if segments.some((seg) => seg.type === 'text')}
+              <div class="thread-response-footer">
+                <CopyButton text={message.content} inline label="Copy response" />
+              </div>
+            {/if}
           {/if}
         </div>
       {/if}
@@ -644,8 +650,10 @@
     flex-shrink: 0;
   }
 
-  .thread-response .thread-answer {
-    padding-right: calc(var(--spacing-5) + 12px);
+  .thread-response-footer {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: calc(var(--spacing-1) * -1);
   }
 
   .thread-result-toolbar {
