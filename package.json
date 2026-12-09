@@ -1,7 +1,7 @@
 {
   "name": "rowmance",
   "version": "2.3.1",
-  "description": "A keyboard-driven desktop database client for MySQL, MariaDB and PostgreSQL.",
+  "description": "A keyboard-driven desktop database client for MySQL, MariaDB, PostgreSQL, SQLite, SQL Server and Oracle.",
   "type": "module",
   "scripts": {
     "dev": "vite dev",
