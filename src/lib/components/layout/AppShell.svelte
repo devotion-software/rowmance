@@ -19,6 +19,11 @@
   import { useToast } from '$lib/stores/toast.svelte';
   import { usePanels, dirtyKeyForContent, sameContent } from '$lib/stores/panels.svelte';
   import { clearTablePendingState } from '$lib/components/table/TableBrowser.svelte';
+  import {
+    closeConfirmEnabled,
+    closeConfirmSettingKeys,
+    dontAskAgainLabel,
+  } from '$lib/utils/closeConfirm';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
   import { useShortcuts } from '$lib/stores/shortcuts.svelte';
   import { useConnections } from '$lib/stores/connections.svelte';
@@ -543,8 +548,14 @@
       const focused = panelStore.focusedPanel.content;
       const dKey = dirtyKeyForContent(focused, panelStore.focusedItemId);
       if (dKey && panelStore.isItemDirty(dKey)) {
-        confirmCloseFocused = true;
-        confirmCloseFocusedKey = dKey;
+        if (closeConfirmEnabled(focused, settings)) {
+          confirmCloseFocused = true;
+          confirmCloseFocusedKey = dKey;
+        } else {
+          clearTablePendingState(dKey);
+          panelStore.setItemDirty(dKey, false);
+          panelStore.closeFocusedItem();
+        }
       } else {
         panelStore.closeFocusedItem();
       }
@@ -1418,11 +1429,17 @@
 {#if confirmCloseFocused}
   <ConfirmDialog
     title="Close tab"
-    message="This table has unsaved changes. Close anyway?"
+    message="This tab has unsaved changes. Close anyway?"
     confirmText="Close"
     cancelText="Cancel"
     danger={true}
-    onconfirm={() => {
+    dontAskAgainLabel={dontAskAgainLabel([panelStore.focusedPanel.content])}
+    onconfirm={(dontAsk) => {
+      if (dontAsk) {
+        for (const key of closeConfirmSettingKeys([panelStore.focusedPanel.content])) {
+          settingsStore.set(key, false);
+        }
+      }
       if (confirmCloseFocusedKey) {
         clearTablePendingState(confirmCloseFocusedKey);
         panelStore.setItemDirty(confirmCloseFocusedKey, false);

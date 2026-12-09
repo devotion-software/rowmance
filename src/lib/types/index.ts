@@ -654,6 +654,10 @@ export interface AppSettings {
   tabCloseFocusBehavior: 'none' | 'previous' | 'next' | 'lastViewed';
   /** Where a newly opened tab is inserted relative to the existing tabs. */
   newTabPosition: 'start' | 'end' | 'before-current' | 'after-current';
+  /** Ask before closing a query editor tab with unsaved changes. */
+  confirmCloseUnsavedQuery: boolean;
+  /** Ask before closing a table tab (data, structure or DDL) with unsaved changes. */
+  confirmCloseUnsavedTable: boolean;
   /** Highlight cells whose date value is today's date, using the accent colour. */
   highlightTodayDate: boolean;
 }
@@ -736,6 +740,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   statusBarVisible: true,
   statusBarHiddenSegments: [],
   tabCloseFocusBehavior: 'next',
+  confirmCloseUnsavedQuery: true,
+  confirmCloseUnsavedTable: true,
   newTabPosition: 'end',
   highlightTodayDate: false,
 };

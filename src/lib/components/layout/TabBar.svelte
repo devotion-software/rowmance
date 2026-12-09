@@ -5,6 +5,12 @@
 <script lang="ts">
   import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { usePanels, dirtyKeyForContent } from '$lib/stores/panels.svelte';
+  import { useSettings } from '$lib/stores/settings.svelte';
+  import {
+    closeConfirmEnabled,
+    closeConfirmSettingKeys,
+    dontAskAgainLabel,
+  } from '$lib/utils/closeConfirm';
   import type { OpenItem } from '$lib/stores/panels.svelte';
   import { useTabDrag } from '$lib/stores/tabDragState.svelte';
   import { useConnections } from '$lib/stores/connections.svelte';
@@ -230,6 +236,34 @@
     return key ? panelStore.isItemDirty(key) : false;
   }
 
+  const closeSettingsStore = useSettings();
+
+  /** Whether closing this item should show the unsaved-changes dialog. */
+  function needsCloseConfirm(item: OpenItem): boolean {
+    return itemIsDirty(item) && closeConfirmEnabled(item.content, closeSettingsStore.settings);
+  }
+
+  function discardAndClose(item: OpenItem): void {
+    const key = dirtyKeyForContent(item.content, item.id);
+    if (key) {
+      clearTablePendingState(key);
+      panelStore.setItemDirty(key, false);
+    }
+    panelStore.closeOpenItem(item.id);
+  }
+
+  /** Close a tab, asking first if it has unsaved changes and the setting says to. */
+  function requestClose(item: OpenItem): void {
+    if (needsCloseConfirm(item)) confirmCloseItemId = item.id;
+    else discardAndClose(item);
+  }
+
+  function turnOffCloseConfirm(items: OpenItem[]): void {
+    for (const key of closeConfirmSettingKeys(items.map((i) => i.content))) {
+      closeSettingsStore.set(key, false);
+    }
+  }
+
   // ── Bulk close (from context menu) ──────────────────────────────────────────
 
   type BulkCloseAction = 'before' | 'after' | 'others';
@@ -257,7 +291,7 @@
   }
 
   function requestBulkClose(action: BulkCloseAction, itemId: string) {
-    const hasDirty = itemsForBulkClose(action, itemId).some(itemIsDirty);
+    const hasDirty = itemsForBulkClose(action, itemId).some(needsCloseConfirm);
     if (hasDirty) {
       pendingBulkClose = { action, itemId };
     } else {
@@ -311,11 +345,7 @@
           }
           if (e.key === 'Delete' || e.key === 'Backspace') {
             e.preventDefault();
-            if (itemIsDirty(item)) {
-              confirmCloseItemId = item.id;
-            } else {
-              panelStore.closeOpenItem(item.id);
-            }
+            requestClose(item);
           }
         }}
         onpointerdown={(e) => onPointerDown(e, item.id)}
@@ -373,11 +403,7 @@
           aria-label="Close tab"
           onclick={(e) => {
             e.stopPropagation();
-            if (itemIsDirty(item)) {
-              confirmCloseItemId = item.id;
-            } else {
-              panelStore.closeOpenItem(item.id);
-            }
+            requestClose(item);
           }}
         >
           <CloseIcon width={11} height={11} strokeWidth={2} />
@@ -433,11 +459,10 @@
       confirmText="Close"
       cancelText="Cancel"
       danger={true}
-      onconfirm={() => {
-        const key = dirtyKeyForContent(itemToClose.content, itemToClose.id);
-        if (key) clearTablePendingState(key);
-        panelStore.setItemDirty(key ?? '', false);
-        panelStore.closeOpenItem(confirmCloseItemId!);
+      dontAskAgainLabel={dontAskAgainLabel([itemToClose.content])}
+      onconfirm={(dontAsk) => {
+        if (dontAsk) turnOffCloseConfirm([itemToClose]);
+        discardAndClose(itemToClose);
         confirmCloseItemId = null;
       }}
       oncancel={() => {
@@ -448,17 +473,20 @@
 {/if}
 
 {#if pendingBulkClose !== null}
-  {@const dirtyCount = itemsForBulkClose(
+  {@const dirtyItems = itemsForBulkClose(
     pendingBulkClose.action,
     pendingBulkClose.itemId,
-  ).filter(itemIsDirty).length}
+  ).filter(needsCloseConfirm)}
+  {@const dirtyCount = dirtyItems.length}
   <ConfirmDialog
     title="Close tabs"
     message={`${dirtyCount} tab${dirtyCount === 1 ? '' : 's'} ${dirtyCount === 1 ? 'has' : 'have'} unsaved changes. Close anyway?`}
     confirmText="Close"
     cancelText="Cancel"
     danger={true}
-    onconfirm={() => {
+    dontAskAgainLabel={dontAskAgainLabel(dirtyItems.map((i) => i.content))}
+    onconfirm={(dontAsk) => {
+      if (dontAsk) turnOffCloseConfirm(dirtyItems);
       performBulkClose(pendingBulkClose!.action, pendingBulkClose!.itemId);
       pendingBulkClose = null;
     }}

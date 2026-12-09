@@ -99,6 +99,8 @@
       'newTabPosition',
       'emptyPanelMode',
       'emptyPanelDashboardId',
+      'confirmCloseUnsavedQuery',
+      'confirmCloseUnsavedTable',
     ],
     ai: [
       'aiProvider',
@@ -1512,6 +1514,34 @@
             />
           </div>
         {/if}
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="label-text">Confirm Closing Unsaved Queries</span>
+            <span class="label-hint"
+              >Ask before closing a query tab with unsaved changes. Turned off by "Don't ask
+              again".</span
+            >
+          </div>
+          <Checkbox
+            checked={settings.confirmCloseUnsavedQuery}
+            onchange={(c) => update('confirmCloseUnsavedQuery', c)}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="label-text">Confirm Closing Unsaved Tables</span>
+            <span class="label-hint"
+              >Ask before closing a table tab with unsaved edits. Turned off by "Don't ask
+              again".</span
+            >
+          </div>
+          <Checkbox
+            checked={settings.confirmCloseUnsavedTable}
+            onchange={(c) => update('confirmCloseUnsavedTable', c)}
+          />
+        </div>
       </div>
     {:else if activeSection === 'ai'}
       <div class="section-header">
