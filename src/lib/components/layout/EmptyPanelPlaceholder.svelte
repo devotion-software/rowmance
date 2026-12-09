@@ -26,6 +26,9 @@
   import ContextMenu from '$lib/components/ui/ContextMenu.svelte';
   import CtxItem from '$lib/components/ui/CtxItem.svelte';
   import ShareIcon from '$lib/components/icons/ShareIcon.svelte';
+  import FilterIcon from '$lib/components/icons/FilterIcon.svelte';
+  import SearchFilters from '$lib/components/palette/SearchFilters.svelte';
+  import { useSearchFilters } from '$lib/stores/searchFilters.svelte';
 
   const connections = useConnections();
   const panels = usePanels();
@@ -80,12 +83,33 @@
   let query = $state('');
   let selectedIndex = $state(0);
 
-  const connectedIds = $derived(new Set(connectedProfiles.map((p) => p.id)));
+  // Same filters as Global Search (shared store); the panel starts collapsed here.
+  const filters = useSearchFilters();
+  let showFilters = $state(false);
+
+  const connectedById = $derived(new Map(connectedProfiles.map((p) => [p.id, p])));
 
   const fuseTables = $derived(
     new Fuse(
-      searchCache.tableEntries.filter((e) => connectedIds.has(e.connectionId)),
-      { keys: ['name', 'database', 'connectionName'], threshold: 0.4, includeScore: true },
+      searchCache.tableEntries.filter((e) => {
+        const p = connectedById.get(e.connectionId);
+        return (
+          p !== undefined &&
+          filters.matchesConnection(
+            {
+              dbType: p.dbType,
+              readOnly: p.readOnly,
+              groupId: p.groupId,
+              connectionId: p.id,
+              tagIds: p.tags.map((t) => t.id),
+            },
+            connections.activeIds,
+          ) &&
+          filters.matchesDatabase(e.database, e.instanceDb) &&
+          filters.matchesTable(e.name)
+        );
+      }),
+      { keys: ['name', 'database', 'connectionName'], includeScore: true, ...filters.fuseOptions },
     ),
   );
 
@@ -97,6 +121,7 @@
 
   $effect(() => {
     query;
+    JSON.stringify(filters.state);
     selectedIndex = 0;
   });
 
@@ -293,7 +318,37 @@
               spellcheck="false"
               aria-label="Search tables"
             />
+            {#if filters.isActive}
+              <button
+                class="start-search-btn"
+                type="button"
+                onclick={() => {
+                  filters.clear();
+                  searchInputEl?.focus();
+                }}
+                title="Clear all filters">Clear</button
+              >
+            {/if}
+            <button
+              class="start-search-btn start-search-btn--icon"
+              class:active={showFilters}
+              class:has-filters={filters.isActive && !showFilters}
+              type="button"
+              onclick={() => {
+                showFilters = !showFilters;
+                searchInputEl?.focus();
+              }}
+              title={showFilters ? 'Hide filters' : 'Show filters (shared with Global Search)'}
+              aria-expanded={showFilters}
+            >
+              <FilterIcon width={13} height={13} strokeWidth={2} />
+            </button>
           </div>
+          {#if showFilters}
+            <div class="start-filters">
+              <SearchFilters showKinds={false} onrefocus={() => searchInputEl?.focus()} />
+            </div>
+          {/if}
           {#if tableResults.length > 0}
             <ul class="start-results" role="listbox">
               {#each tableResults as item, index (`${item.connectionId}:${item.instanceDb ?? ''}:${item.database}:${item.name}`)}
@@ -496,6 +551,47 @@
 
   .start-search-input::placeholder {
     color: var(--color-text-disabled);
+  }
+
+  .start-search-btn {
+    position: relative;
+    display: flex;
+    align-items: center;
+    padding: 2px var(--spacing-2);
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+    font-family: var(--font-family-ui);
+    cursor: pointer;
+  }
+
+  .start-search-btn:hover,
+  .start-search-btn--icon.active {
+    background: var(--color-bg-hover);
+    color: var(--color-text-primary);
+  }
+
+  .start-search-btn--icon.has-filters::after {
+    content: '';
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--color-accent);
+  }
+
+  .start-filters {
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+
+  .start-filters :global(.filter-row:last-child) {
+    border-bottom: none;
   }
 
   .start-results {
