@@ -35,6 +35,7 @@ export type ShortcutAction =
   | 'TABLE_SEARCH'
   | 'TABLE_FILTER_BY_PK'
   | 'TABLE_GO_TO_ROW'
+  | 'TABLE_GO_TO_COLUMN'
   | 'TABLE_CLEAR_FILTERS'
   | 'TABLE_OPEN_FILTERS'
   | 'TABLE_OPEN_SQL_FILTER'
@@ -508,6 +509,16 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     vscode: 'Mod+Alt+Shift+F',
     jetbrains: 'Mod+Alt+Shift+F',
     vim: 'g F',
+  },
+  {
+    action: 'TABLE_GO_TO_COLUMN',
+    label: 'Go to Column',
+    group: 'Table View',
+    global: false,
+    location: 'table-view',
+    vscode: 'Mod+Shift+O',
+    jetbrains: 'Mod+Shift+O',
+    vim: 'g C',
   },
   {
     action: 'TABLE_CLEAR_FILTERS',

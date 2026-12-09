@@ -2005,6 +2005,33 @@
     return true;
   }
 
+  /**
+   * Focuses the named column in the focused row (or the first row) and
+   * scrolls it into view. Returns false if the column isn't visible.
+   */
+  export function goToColumn(name: string): boolean {
+    const colIdx = visibleColumns.findIndex(({ col }) => col.name === name);
+    if (colIdx < 0) return false;
+    if (rows.length === 0) {
+      requestAnimationFrame(() => {
+        tableContainerEl
+          ?.querySelector<HTMLElement>(`thead th:nth-child(${colIdx + 2})`)
+          ?.scrollIntoView({ block: 'nearest', inline: 'center' });
+      });
+      return true;
+    }
+    const row = focusedCell && focusedCell.row < rows.length ? focusedCell.row : 0;
+    const cell = { row, col: colIdx };
+    focusedCell = cell;
+    anchorCell = cell;
+    requestAnimationFrame(() => {
+      const el = getFocusedCellEl(cell.row, cell.col);
+      el?.focus();
+      el?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    });
+    return true;
+  }
+
   // ── Cell formatting ───────────────────────────────────────────────────────
 
   function escapeHtml(s: string): string {

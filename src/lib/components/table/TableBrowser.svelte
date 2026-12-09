@@ -79,6 +79,7 @@
   import SqlImportModal from '$lib/components/table/SqlImportModal.svelte';
   import PkFilterModal from '$lib/components/table/PkFilterModal.svelte';
   import GoToRowModal from '$lib/components/table/GoToRowModal.svelte';
+  import GoToColumnModal from '$lib/components/table/GoToColumnModal.svelte';
   import SqlPreviewModal from '$lib/components/table/SqlPreviewModal.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
@@ -1166,6 +1167,7 @@
   let showSqlImport = $state(false);
   let showPkFilterModal = $state(false);
   let showGoToRowModal = $state(false);
+  let showGoToColumnModal = $state(false);
   let dataTableRef = $state<DataTable | null>(null);
   let importSource = $state<'file' | 'clipboard'>('file');
   let addRowTrigger = $state(0);
@@ -1662,6 +1664,9 @@
       case 'TABLE_GO_TO_ROW':
         showGoToRowModal = true;
         break;
+      case 'TABLE_GO_TO_COLUMN':
+        if (currentColumns.length > 0) showGoToColumnModal = true;
+        break;
       case 'TABLE_OPEN_FILTERS':
         openFilterEditor();
         break;
@@ -1713,6 +1718,15 @@
     if (dtPageInfo?.pageCount && page !== dtPageInfo.pageCount) {
       page = dtPageInfo.pageCount;
       load();
+    }
+  }
+
+  async function goToColumn(name: string): Promise<void> {
+    showGoToColumnModal = false;
+    if (hiddenColumns.has(name)) toggleColumn(name);
+    await tick();
+    if (!dataTableRef?.goToColumn(name)) {
+      toast.addToast(`Column ${name} not found`, 'error', 3000);
     }
   }
 
@@ -2535,6 +2549,18 @@
     pkColumnNames={currentColumns.filter((c) => c.isPrimaryKey).map((c) => c.name)}
     onclose={() => (showPkFilterModal = false)}
     onapply={applyPkFilter}
+  />
+{/if}
+
+{#if showGoToColumnModal}
+  <GoToColumnModal
+    columns={currentColumns.map((c) => ({
+      name: c.name,
+      dataType: c.dataType,
+      hidden: hiddenColumns.has(c.name),
+    }))}
+    onclose={() => (showGoToColumnModal = false)}
+    onapply={goToColumn}
   />
 {/if}
 
