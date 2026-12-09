@@ -1067,10 +1067,12 @@
         const rowData = pageRows[r];
         if (!rowData) return;
         const rKey = buildRowKey(rowData, columns, pageOffset + r);
-        if (rKey === rowKey) return; // already handled above
         const { originalIndex } = visibleColumns[c];
         const col = columns[originalIndex];
         if (!col) return;
+        // Only the edited cell itself was handled above; other columns in the
+        // same row still need the value.
+        if (rKey === rowKey && col.name === colName) return;
         if (!originalRows.has(rKey)) {
           const next = new Map(originalRows);
           next.set(rKey, [...rowData]);
