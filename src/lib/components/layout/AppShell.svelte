@@ -53,6 +53,11 @@
   import { queryEditorCache } from '$lib/stores/queryEditorState';
   import { listen } from '@tauri-apps/api/event';
   import { getVersion } from '@tauri-apps/api/app';
+  import {
+    combineReleaseNotes,
+    takeVersionChange,
+    type GithubRelease,
+  } from '$lib/utils/releaseNotes';
   import { invoke } from '@tauri-apps/api/core';
   import { open as openFileDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
   import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
@@ -268,56 +273,30 @@
     fromVersion: string | undefined,
     toVersion: string,
   ): Promise<string> {
-    if (!fromVersion) {
-      const r = await fetch(
-        `https://api.github.com/repos/joe-herbert/rowmance/releases/tags/v${toVersion}`,
-        { headers: { Accept: 'application/vnd.github+json' } },
-      );
-      const data = r.ok ? ((await r.json()) as { body?: string }) : null;
-      return data?.body?.trim() || '';
-    }
-
-    const r = await fetch(`https://api.github.com/repos/joe-herbert/rowmance/releases`, {
-      headers: { Accept: 'application/vnd.github+json' },
-    });
+    const r = await fetch(
+      `https://api.github.com/repos/joe-herbert/rowmance/releases?per_page=100`,
+      { headers: { Accept: 'application/vnd.github+json' } },
+    );
     if (!r.ok) return '';
-    const releases = (await r.json()) as { tag_name: string; body?: string }[];
-
-    // Releases come back newest-first; collect everything after the version we
-    // updated from, up to and including the version we updated to.
-    const skipped: string[] = [];
-    for (const release of releases) {
-      if (release.tag_name === `v${fromVersion}`) break;
-      const body = release.body?.trim();
-      if (body) skipped.push(body);
-    }
-    return skipped.join('\n\n---\n\n');
+    return combineReleaseNotes((await r.json()) as GithubRelease[], fromVersion, toVersion);
   }
 
   onMount(() => {
     shortcutsStore.load(settings.shortcutPreset);
 
-    const stored = localStorage.getItem('rowmance:pending-release-notes');
-    if (stored) {
-      localStorage.removeItem('rowmance:pending-release-notes');
-      try {
-        const { fromVersion, toVersion } = JSON.parse(stored) as {
-          fromVersion?: string;
-          toVersion: string;
-        };
-        if (toVersion) {
-          fetchCombinedReleaseNotes(fromVersion, toVersion)
-            .then((notes) => {
-              panelStore.openInFocused({ kind: 'release_notes', version: toVersion, notes });
-            })
-            .catch(() => {
-              panelStore.openInFocused({ kind: 'release_notes', version: toVersion, notes: '' });
-            });
-        }
-      } catch {
-        /* ignore malformed entry */
-      }
-    }
+    // Show What's New when the app now runs a newer version than last time,
+    // covering every release in between (e.g. after skipping a few updates).
+    getVersion()
+      .then((current) => {
+        const change = takeVersionChange(current);
+        if (!change) return;
+        fetchCombinedReleaseNotes(change.fromVersion, change.toVersion)
+          .catch(() => '')
+          .then((notes) => {
+            panelStore.openInFocused({ kind: 'release_notes', version: change.toVersion, notes });
+          });
+      })
+      .catch(() => {});
 
     function runUpdateCheck() {
       updaterApi
@@ -464,7 +443,8 @@
       }
       await updaterApi.updaterInstall();
     } catch {
-      localStorage.removeItem('rowmance:pending-release-notes');
+      // Keep the marker: the update may have been installed even if relaunching
+      // failed. If it wasn't, the version is unchanged and nothing is shown.
       installing = false;
     }
   }
