@@ -255,6 +255,42 @@
     await expandRecursively(expansions, visited);
   }
 
+  type JsonContainer = Record<string, unknown> | unknown[];
+
+  /**
+   * If a column holds a JSON object or array as text, return it parsed so it can
+   * be shown (and copied) as nested JSON rather than one long escaped string.
+   */
+  function parseJsonField(val: CellValue): JsonContainer | undefined {
+    if (typeof val !== 'string') return undefined;
+    const t = val.trim();
+    if (!(t.startsWith('{') && t.endsWith('}')) && !(t.startsWith('[') && t.endsWith(']'))) {
+      return undefined;
+    }
+    try {
+      const parsed: unknown = JSON.parse(t);
+      return parsed !== null && typeof parsed === 'object' ? (parsed as JsonContainer) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function isContainer(v: unknown): v is JsonContainer {
+    return v !== null && typeof v === 'object';
+  }
+
+  function openBrace(v: JsonContainer): string {
+    return Array.isArray(v) ? '[' : '{';
+  }
+
+  function closeBrace(v: JsonContainer): string {
+    return Array.isArray(v) ? ']' : '}';
+  }
+
+  function isEmptyContainer(v: JsonContainer): boolean {
+    return Array.isArray(v) ? v.length === 0 : Object.keys(v).length === 0;
+  }
+
   function buildCopyObject(
     columnNames: string[],
     row: CellValue[],
@@ -268,7 +304,7 @@
       if (child?.expanded && child.row && child.row.length > 0) {
         obj[col] = buildCopyObject(child.columnNames, child.row, child.children);
       } else {
-        obj[col] = val;
+        obj[col] = parseJsonField(val) ?? val;
       }
     }
     return obj;
@@ -325,6 +361,53 @@
     <div class="json-tree" role="tree" aria-label="Row JSON view">
       <div class="brace">{'{'}</div>
 
+      <!-- Renders the contents of a JSON object/array stored in a column, recursively. -->
+      {#snippet jsonLines(container: JsonContainer, depth: number)}
+        {@const pairs = Array.isArray(container)
+          ? container.map((v, idx) => [null, v, idx] as const)
+          : Object.entries(container).map(([k, v], idx) => [k, v, idx] as const)}
+        {#each pairs as [key, v, idx] (idx)}
+          {@const last = idx === pairs.length - 1}
+          {@const open = isContainer(v) && !isEmptyContainer(v)}
+          <div class="entry-row">
+            <div class="indent" style="--depth: {depth}"></div>
+            <span class="expand-spacer"></span>
+            {#if key !== null}
+              <span class="json-key child-key">"{key}"</span>
+              <span class="json-colon">:</span>
+            {/if}
+            <span
+              class="json-value"
+              class:jv-string={typeof v === 'string'}
+              class:jv-number={typeof v === 'number'}
+              class:jv-boolean={typeof v === 'boolean'}
+              class:jv-null={v === null}
+              class:jv-object={isContainer(v)}
+            >
+              {#if isContainer(v)}
+                {openBrace(v)}{#if !open}{closeBrace(v)}{/if}
+              {:else if v === null}
+                null
+              {:else if typeof v === 'string'}
+                "{v}"
+              {:else}
+                {String(v)}
+              {/if}
+            </span>
+            {#if !last && !open}<span class="json-comma">,</span>{/if}
+          </div>
+          {#if open && isContainer(v)}
+            {@render jsonLines(v, depth + 1)}
+            <div class="entry-row">
+              <div class="indent" style="--depth: {depth}"></div>
+              <span class="expand-spacer"></span>
+              <span class="json-brace">{closeBrace(v)}</span>
+              {#if !last}<span class="json-comma">,</span>{/if}
+            </div>
+          {/if}
+        {/each}
+      {/snippet}
+
       <!--
         Recursive snippet — renders a list of key/value entries at a given depth.
         Calls itself when an FK entry is expanded, incrementing depth each time.
@@ -344,6 +427,8 @@
           {@const hasFk = col in fkTs && value !== null}
           {@const child = children[col]}
           {@const isExpanded = child?.expanded ?? false}
+          {@const nested = hasFk ? undefined : parseJsonField(value)}
+          {@const nestedOpen = nested !== undefined && !isEmptyContainer(nested)}
 
           <div
             class="tree-entry"
@@ -376,13 +461,15 @@
 
               <span
                 class="json-value"
-                class:jv-string={typeof value === 'string' && !hasFk}
+                class:jv-string={typeof value === 'string' && !hasFk && nested === undefined}
                 class:jv-number={typeof value === 'number'}
                 class:jv-boolean={typeof value === 'boolean'}
                 class:jv-null={value === null}
-                class:jv-object={hasFk && isExpanded && !child?.loading}
+                class:jv-object={(hasFk && isExpanded && !child?.loading) || nested !== undefined}
               >
-                {#if child?.loading}
+                {#if nested !== undefined}
+                  {openBrace(nested)}{#if !nestedOpen}{closeBrace(nested)}{/if}
+                {:else if child?.loading}
                   <Spinner label="Loading" />
                 {:else if hasFk && isExpanded}
                   {'{'}
@@ -403,10 +490,20 @@
                 </span>
               {/if}
 
-              {#if i < columns.length - 1 && (!hasFk || !isExpanded || child?.loading)}
+              {#if i < columns.length - 1 && (!hasFk || !isExpanded || child?.loading) && !nestedOpen}
                 <span class="json-comma">,</span>
               {/if}
             </div>
+
+            {#if nested !== undefined && nestedOpen}
+              {@render jsonLines(nested, depth + 1)}
+              <div class="entry-row">
+                <div class="indent" style="--depth: {depth}"></div>
+                <span class="expand-spacer"></span>
+                <span class="json-brace">{closeBrace(nested)}</span>
+                {#if i < columns.length - 1}<span class="json-comma">,</span>{/if}
+              </div>
+            {/if}
 
             {#if child?.expanded && !child.loading}
               <div class="child-block">
