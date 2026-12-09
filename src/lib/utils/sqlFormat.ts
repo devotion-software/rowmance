@@ -30,6 +30,9 @@ export function formatSqlText(
     keywordCase: settings.formatKeywordCase,
     indentStyle: style === 'comfortable' ? 'standard' : settings.formatIndentStyle,
     linesBetweenQueries: settings.formatLinesBetweenQueries,
+    // Dashboard widget variables (`{{NAME}}`) aren't SQL; without this the
+    // formatter fails to parse them and leaves the text unformatted.
+    paramTypes: { custom: [{ regex: String.raw`\{\{\s*[A-Za-z0-9_]+\s*\}\}` }] },
   };
 
   const applyStyle = (formatted: string): string => {
