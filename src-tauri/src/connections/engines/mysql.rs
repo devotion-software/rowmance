@@ -967,6 +967,11 @@ impl EngineTransaction for MySqlTransaction {
         apply_all_mysql(&mut self.conn, database, table, updates, inserts, deletes).await
     }
 
+    async fn ping(&mut self) -> bool {
+        use sqlx::Connection;
+        self.conn.ping().await.is_ok()
+    }
+
     async fn execute_raw(&mut self, sql: &str) -> Result<(), RowmanceError> {
         sqlx::query(sql)
             .execute(&mut self.conn)

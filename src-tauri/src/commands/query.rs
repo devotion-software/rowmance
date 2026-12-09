@@ -550,6 +550,15 @@ pub async fn query_execute_multi(
     if let Some(sid) = &session_id {
         if let Some(session) = sessions.get(sid) {
             let mut guard = session.lock().await;
+            // The pinned connection may have been dropped by the server while
+            // idle (e.g. MySQL wait_timeout, laptop sleep). Replace it with a
+            // fresh one before running anything; its session variables are lost.
+            if !guard.ping().await {
+                let engine = connections
+                    .get_engine(&connection_id)
+                    .map_err(AppError::from)?;
+                *guard = engine.begin_session().await.map_err(AppError::from)?;
+            }
             // Switch database once before executing the batch.
             if let Some(db) = &database {
                 guard
@@ -566,7 +575,7 @@ pub async fn query_execute_multi(
                 push_result(
                     &mut results,
                     exec_result,
-                    query_id,
+                    query_id.clone(),
                     &connection_id,
                     stmt,
                     duration_us,
@@ -574,6 +583,38 @@ pub async fn query_execute_multi(
                     &source,
                 )
                 .await;
+                // Total row count in the background, like the pool path. It runs
+                // on the pool, which lacks this session's @variables, so skip
+                // statements that use them rather than count the wrong thing.
+                let should_count = results.last().is_some_and(|r| {
+                    r.error.is_none() && !r.columns.is_empty() && r.affected_rows.is_none()
+                }) && !stmt.contains('@');
+                if should_count {
+                    if let Ok(engine) = connections.get_engine(&connection_id) {
+                        let stmt_clone = stmt.to_string();
+                        let db_clone = database.clone();
+                        let inst_db_clone = instance_db.clone();
+                        let app_clone = app.clone();
+                        tokio::spawn(async move {
+                            if let Some(total) = engine
+                                .count_query_rows(
+                                    &stmt_clone,
+                                    db_clone.as_deref(),
+                                    inst_db_clone.as_deref(),
+                                )
+                                .await
+                            {
+                                let _ = app_clone.emit(
+                                    "query-count-updated",
+                                    QueryCountPayload {
+                                        query_id,
+                                        total_rows: total,
+                                    },
+                                );
+                            }
+                        });
+                    }
+                }
             }
             return Ok(results);
         }

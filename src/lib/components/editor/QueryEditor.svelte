@@ -204,7 +204,7 @@
         `SELECT ${vars.join(', ')}`,
         selectedDatabase || null,
         null,
-        undefined,
+        editorId || null,
         'system',
       );
       if (res[0]?.error === null && res[0].rows.length > 0) {
@@ -1631,7 +1631,8 @@
         sql,
         selectedDatabase || null,
         null,
-        undefined,
+        // Run on this tab's pinned session so @variables etc. carry between runs.
+        editorId || null,
         'user',
         runId,
       );

@@ -365,4 +365,11 @@ pub trait EngineTransaction: Send {
 
     /// Switch schema/database context within the held connection.
     async fn switch_context(&mut self, database: &str) -> Result<(), RowmanceError>;
+
+    /// Whether the held connection is still alive. Engines whose servers drop
+    /// idle connections (MySQL `wait_timeout`, Postgres idle timeouts) check it;
+    /// others assume it is.
+    async fn ping(&mut self) -> bool {
+        true
+    }
 }
