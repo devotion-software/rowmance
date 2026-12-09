@@ -118,10 +118,16 @@
     </button>
   </div>
 
-  {#if settingsStore.settings.aiContextLevel === 'none'}
+  {#if settingsStore.settings.aiContextLevel === 'none' && settingsStore.settings.aiWarnNoContext}
     <div class="ai-context-warning">
       AI cannot see your database schema — queries may be inaccurate. Enable schema access in
       <strong>Settings &rsaquo; AI &rsaquo; Context Level</strong>.
+      <button
+        class="ai-context-warning-dismiss"
+        onclick={() => settingsStore.set('aiWarnNoContext', false)}
+      >
+        Don't warn again
+      </button>
     </div>
   {/if}
 
@@ -292,6 +298,23 @@
     font-size: var(--font-size-xs);
     color: var(--color-text-secondary);
     line-height: 1.4;
+  }
+
+  .ai-context-warning-dismiss {
+    display: block;
+    margin-top: var(--spacing-1);
+    padding: 0;
+    background: none;
+    border: none;
+    font: inherit;
+    color: var(--color-text-muted);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .ai-context-warning-dismiss:hover {
+    color: var(--color-text-primary);
   }
 
   .ai-context-warning strong {

@@ -99,7 +99,15 @@
       'emptyPanelMode',
       'emptyPanelDashboardId',
     ],
-    ai: ['aiProvider', 'aiApiKey', 'aiBaseUrl', 'aiModel', 'aiContextLevel', 'aiDataSampleRows'],
+    ai: [
+      'aiProvider',
+      'aiApiKey',
+      'aiBaseUrl',
+      'aiModel',
+      'aiContextLevel',
+      'aiDataSampleRows',
+      'aiWarnNoContext',
+    ],
   };
 
   // Every setting shown on a settings page. "Reset all" is limited to these so it
@@ -1617,6 +1625,22 @@
               onchange={(v) => update('aiContextLevel', v as AppSettings['aiContextLevel'])}
             />
           </div>
+
+          {#if settings.aiContextLevel === 'none'}
+            <div class="setting-row">
+              <div class="setting-label">
+                <span class="label-text">Warn When AI Can't See Schema</span>
+                <span class="label-hint"
+                  >Show a reminder in the AI panel that queries may be inaccurate without schema
+                  access</span
+                >
+              </div>
+              <Checkbox
+                checked={settings.aiWarnNoContext}
+                onchange={(c) => update('aiWarnNoContext', c)}
+              />
+            </div>
+          {/if}
 
           {#if settings.aiContextLevel === 'structure_and_data'}
             <div class="setting-row">
