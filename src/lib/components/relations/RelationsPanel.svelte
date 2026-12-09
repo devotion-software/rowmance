@@ -1073,6 +1073,7 @@
 
   .data-table {
     width: max-content;
+    min-width: 100%;
     border-collapse: collapse;
     font-size: var(--font-size-xs);
   }
