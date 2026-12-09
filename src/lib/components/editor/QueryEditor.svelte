@@ -75,6 +75,7 @@
   import QueryBuilderModal from '$lib/components/editor/QueryBuilderModal.svelte';
   import { portal } from '$lib/actions/portal';
   import { queryEditorCache } from '$lib/stores/queryEditorState';
+  import { useShortcuts } from '$lib/stores/shortcuts.svelte';
   import * as savedQueriesApi from '$lib/tauri/saved_queries';
   import { savedQueriesInvalidator } from '$lib/stores/savedQueriesInvalidator.svelte';
   import { sessionAcquire, sessionRelease } from '$lib/tauri/sessions';
@@ -121,6 +122,7 @@
   const recording = useRecording();
   const revertStore = useRevert();
   const liveView = useLiveView();
+  const shortcutsStore = useShortcuts();
 
   const cached = untrack(() => (editorId ? queryEditorCache.get(editorId) : undefined));
 
@@ -1839,7 +1841,8 @@
         runUnderCursor();
         break;
       case 'QUERY_FORMAT':
-        formatQuery();
+        // Only the editor in the focused panel; split panels mount several.
+        if (isFocusedPanel) formatQuery();
         break;
       case 'QUERY_EXPLAIN':
         runExplain();
@@ -1909,13 +1912,6 @@
         key: 'Mod-Shift-r',
         run: () => {
           runUnderCursor();
-          return true;
-        },
-      },
-      {
-        key: 'Mod-Shift-f',
-        run: () => {
-          formatQuery();
           return true;
         },
       },
@@ -2301,7 +2297,7 @@
             }}
           >
             <span class="actions-menu-item-label"><CodeBracketsIcon size={12} />Format SQL</span>
-            <kbd>⇧F</kbd>
+            <kbd>{shortcutsStore.getShortcut('QUERY_FORMAT')}</kbd>
           </button>
           <button
             class="actions-menu-item"
@@ -2354,7 +2350,11 @@
         <span>Run Cursor</span>
       </button>
 
-      <button class="toolbar-btn" onclick={formatQuery} title="Format SQL (Cmd+Shift+F)">
+      <button
+        class="toolbar-btn"
+        onclick={formatQuery}
+        title={`Format SQL (${shortcutsStore.getShortcut('QUERY_FORMAT')})`}
+      >
         <CodeBracketsIcon size={13} />
         <span>Format</span>
       </button>
