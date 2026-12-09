@@ -101,6 +101,7 @@
   import ChevronIcon from '$lib/components/icons/ChevronIcon.svelte';
   import HashIcon from '$lib/components/icons/HashIcon.svelte';
   import TableColumnsIcon from '$lib/components/icons/TableColumnsIcon.svelte';
+  import EyeOffIcon from '$lib/components/icons/EyeOffIcon.svelte';
   import PlusIcon from '$lib/components/icons/PlusIcon.svelte';
   import SpinnerIcon from '$lib/components/icons/SpinnerIcon.svelte';
   import DotsIcon from '$lib/components/icons/DotsIcon.svelte';
@@ -1826,6 +1827,19 @@
         </span>
       {/if}
     </button>
+
+    {#if hiddenColumns.size > 0}
+      {@const hiddenLabel = `${hiddenColumns.size} hidden column${hiddenColumns.size === 1 ? '' : 's'}`}
+      <button
+        class="refresh-button refresh-button--labeled"
+        onclick={openColumnPicker}
+        title={`${hiddenLabel} — click to choose columns`}
+        aria-label={hiddenLabel}
+      >
+        <EyeOffIcon width={14} height={14} />
+        <span class="badge">{hiddenColumns.size}</span>
+      </button>
+    {/if}
 
     <div class="toolbar-right">
       {#if dtPageInfo !== null}
