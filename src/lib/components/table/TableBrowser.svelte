@@ -169,6 +169,14 @@
         source: `${table} — ${database}`,
         title: table,
         sourceId: itemId,
+        query: {
+          connectionId,
+          sql: buildSql(),
+          database,
+          instanceDb: instanceDb ?? null,
+          page,
+          pageSize: PAGE_SIZE,
+        },
       }),
     );
   });

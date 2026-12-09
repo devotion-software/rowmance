@@ -258,6 +258,12 @@
       source: multi ? `${name} — result ${tab + 1} of ${results.length}` : name,
       title: multi ? `${name} (${tab + 1})` : name,
       sourceId: chartSourceId,
+      query: {
+        connectionId,
+        sql: executedStatements[tab] ?? executedSql,
+        database: selectedDatabase || null,
+        sessionId: editorId ?? null,
+      },
     };
   }
 

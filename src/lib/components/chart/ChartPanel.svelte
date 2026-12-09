@@ -12,6 +12,8 @@
   import { writeFile } from '@tauri-apps/plugin-fs';
   import { useToast } from '$lib/stores/toast.svelte';
   import type { ColumnMeta } from '$lib/types';
+  import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
+  import { usePanels } from '$lib/stores/panels.svelte';
 
   Chart.register(...registerables);
 
@@ -67,6 +69,32 @@
   }: Props = $props();
 
   const chartStore = useChartData();
+  const panelStore = usePanels();
+
+  // ── Source SQL ───────────────────────────────────────────────────────────────
+
+  let showSql = $state(false);
+  let sqlCopied = $state(false);
+
+  function copySql() {
+    const sql = sourceData?.query?.sql;
+    if (!sql) return;
+    navigator.clipboard.writeText(sql).then(() => {
+      sqlCopied = true;
+      setTimeout(() => (sqlCopied = false), 1500);
+    });
+  }
+
+  function openSqlInEditor() {
+    const q = sourceData?.query;
+    if (!q) return;
+    panelStore.openInFocused({
+      kind: 'query_editor',
+      connectionId: q.connectionId,
+      database: q.database ?? undefined,
+      initialSql: q.sql,
+    });
+  }
   const toast = useToast();
 
   const CHART_TYPES: { key: ChartTypeKey; label: string }[] = [
@@ -919,6 +947,19 @@
             <span>Selected only ({selectedRows.length})</span>
           </label>
         {/if}
+        {#if sourceData.query?.sql}
+          <button
+            class="icon-btn"
+            class:active={showSql}
+            title={showSql ? 'Hide SQL' : 'View SQL'}
+            aria-pressed={showSql}
+            onclick={() => (showSql = !showSql)}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="16 18 22 12 16 6" /><polyline points="8 6 2 12 8 18" />
+            </svg>
+          </button>
+        {/if}
         {#if onOpenAsTab}
           <button class="icon-btn" title="Open as tab" onclick={() => onOpenAsTab?.(getConfig(), sourceData.sourceId)}>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -928,6 +969,16 @@
         {/if}
       </div>
     </div>
+
+    {#if showSql && sourceData.query?.sql}
+      <div class="sql-section">
+        <pre class="sql-code"><SqlHighlight sql={sourceData.query.sql} /></pre>
+        <div class="sql-actions">
+          <button class="export-btn" onclick={copySql}>{sqlCopied ? 'Copied' : 'Copy'}</button>
+          <button class="export-btn" onclick={openSqlInEditor}>Open in editor</button>
+        </div>
+      </div>
+    {/if}
 
     <!-- Chart type selector -->
     <div class="type-section">
@@ -1081,6 +1132,39 @@
   .icon-btn:hover {
     background: var(--color-bg-hover);
     color: var(--color-text-primary);
+  }
+
+  .icon-btn.active {
+    background: var(--color-bg-hover);
+    color: var(--color-accent);
+  }
+
+  .sql-section {
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--color-border);
+    padding: var(--spacing-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-1);
+  }
+
+  .sql-code {
+    margin: 0;
+    max-height: 160px;
+    overflow: auto;
+    padding: var(--spacing-1) var(--spacing-2);
+    background: var(--color-bg-secondary);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .sql-actions {
+    display: flex;
+    gap: var(--spacing-1);
   }
 
   .type-section {

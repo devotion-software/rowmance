@@ -2,6 +2,19 @@ import type { ColumnMeta } from '$lib/types';
 
 type CellValue = string | number | boolean | null;
 
+/** The SQL that produced a source's rows and where it ran. */
+export interface ChartQuerySpec {
+  connectionId: string;
+  sql: string;
+  database?: string | null;
+  instanceDb?: string | null;
+  /** Table pages are re-fetched with the same page and size. */
+  page?: number;
+  pageSize?: number;
+  /** Query results re-run in the editor's session so session state still applies. */
+  sessionId?: string | null;
+}
+
 export interface ChartSourceData {
   columns: ColumnMeta[];
   allRows: CellValue[][];
@@ -11,6 +24,7 @@ export interface ChartSourceData {
   sourceId: string;
   /** Short name used for chart tab titles, e.g. "users" or "Monthly sales". */
   title?: string;
+  query?: ChartQuerySpec;
 }
 
 /** User-chosen chart settings, remembered per sidebar source and per chart tab. */
