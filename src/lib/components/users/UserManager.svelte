@@ -383,15 +383,17 @@
     ];
   });
 
-  const availablePrivs = $derived.by(() => {
+  function privsForScope(scope: string): string[] {
     if (hostBasedUsers) {
-      if (grantScope === 'global') return MYSQL_GLOBAL_PRIVS;
-      if (grantScope === 'database') return MYSQL_DB_PRIVS;
+      if (scope === 'global') return MYSQL_GLOBAL_PRIVS;
+      if (scope === 'database') return MYSQL_DB_PRIVS;
       return MYSQL_TABLE_PRIVS;
     }
-    if (grantScope === 'schema') return PG_SCHEMA_PRIVS;
+    if (scope === 'schema') return PG_SCHEMA_PRIVS;
     return PG_TABLE_PRIVS;
-  });
+  }
+
+  const availablePrivs = $derived(privsForScope(grantScope));
 
   const builderPreviewSql = $derived.by(() => {
     if (!selectedUser || grantPrivs.size === 0) return '';
@@ -785,7 +787,9 @@
                       grantScope = v;
                       grantDb = '';
                       grantTable = '';
-                      grantPrivs = new Set();
+                      // Keep the selected privileges that still apply in the new scope.
+                      const allowed = privsForScope(v);
+                      grantPrivs = new Set([...grantPrivs].filter((p) => allowed.includes(p)));
                     }}
                     searchable
                   />
