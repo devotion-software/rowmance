@@ -84,7 +84,7 @@
   import DotsIcon from '$lib/components/icons/DotsIcon.svelte';
   import WarningIcon from '$lib/components/icons/WarningIcon.svelte';
   import ChevronIcon from '$lib/components/icons/ChevronIcon.svelte';
-  import { useChartData } from '$lib/stores/chartData.svelte';
+  import { useChartData, type ChartSourceData } from '$lib/stores/chartData.svelte';
 
   interface Props {
     connectionId: string;
@@ -246,16 +246,30 @@
     untrack(() => chartStore.updateRows(sid, r.rows as (string | number | boolean | null)[][], []));
   });
 
-  function openChartForCurrentResult() {
-    const r = results[activeResultTab];
-    if (!r || !r.columns || r.rows.length === 0) return;
-    chartStore.openChart({
+  function chartSourceFor(r: QueryResult, tab: number): ChartSourceData {
+    return {
       columns: r.columns as import('$lib/types').ColumnMeta[],
       allRows: r.rows as (string | number | boolean | null)[][],
       selectedRows: [],
-      source: `Query ${activeResultTab + 1} results`,
+      source: `Query ${tab + 1} results`,
       sourceId: chartSourceId,
-    });
+    };
+  }
+
+  // While this editor is the focused tab and its active result has rows, make it
+  // the chart sidebar's source, the same way a focused table is.
+  $effect(() => {
+    if (!isFocusedPanel) return;
+    const tab = activeResultTab;
+    const r = results[tab];
+    if (!r || r.error || !r.columns?.length) return;
+    untrack(() => chartStore.update(chartSourceFor(r, tab)));
+  });
+
+  function openChartForCurrentResult() {
+    const r = results[activeResultTab];
+    if (!r || !r.columns || r.rows.length === 0) return;
+    chartStore.openChart(chartSourceFor(r, activeResultTab));
   }
 
   let currentSavedQueryId = $state<string | undefined>(untrack(() => initialSavedQueryId));
