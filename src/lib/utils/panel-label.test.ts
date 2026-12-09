@@ -20,6 +20,13 @@ describe('ambiguousTableKeys', () => {
     expect(isTableAmbiguous(items[1].content, keys)).toBe(true);
   });
 
+  it('qualifies the same table name from different connections', () => {
+    const items = [table('staging', 'app', 'users'), table('prod', 'main', 'users')];
+    const keys = ambiguousTableKeys(items);
+    expect(isTableAmbiguous(items[0].content, keys)).toBe(true);
+    expect(isTableAmbiguous(items[1].content, keys)).toBe(true);
+  });
+
   it('does not qualify unrelated table names', () => {
     const items = [table('c1', 'app', 'users'), table('c1', 'auth', 'roles')];
     const keys = ambiguousTableKeys(items);
