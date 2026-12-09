@@ -4,7 +4,7 @@
   Explain mode: automatically explains the provided SQL on open.
 -->
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import Modal from '$lib/components/Modal.svelte';
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
@@ -145,7 +145,15 @@
     );
   }
 
+  // Set when the modal closes. A request still in flight then finishes in the
+  // background, and its result must not be saved as a chat.
+  let closed = false;
+  onDestroy(() => {
+    closed = true;
+  });
+
   async function persistFirstExchange(firstUserMessage: string) {
+    if (closed) return;
     if (props.mode === 'generate' && conversation) return; // regenerate: don't duplicate
     const { conversation: conv, messages: msgs } = await aiChat.create({
       mode: props.mode,
