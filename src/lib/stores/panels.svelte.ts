@@ -96,9 +96,16 @@ export function sameContent(a: PanelKind, b: PanelKind): boolean {
   }
 }
 
-export function dirtyKeyForContent(content: PanelKind): string | null {
+/**
+ * Key for an item's unsaved-changes state. Table browsers are keyed per tab
+ * (when the item id is known) so two copies of the same table keep separate
+ * pending edits.
+ */
+export function dirtyKeyForContent(content: PanelKind, itemId?: string | null): string | null {
   if (content.kind === 'table_browser')
-    return `${content.connectionId}:${content.database}:${content.table}`;
+    return itemId
+      ? `table-item:${itemId}`
+      : `${content.connectionId}:${content.database}:${content.table}`;
   if (content.kind === 'table_structure')
     return `${content.connectionId}:${content.database}:${content.table}`;
   if (content.kind === 'ddl_viewer')
@@ -461,6 +468,10 @@ export function usePanels() {
       return idx >= 0 ? idx : 0;
     },
 
+    get focusedItemId(): string | null {
+      return splitStates.get(focusedSplitIdState)?.focusedItemId ?? null;
+    },
+
     get focusedPanel(): PanelState {
       const splitId = focusedSplitIdState;
       const state = splitStates.get(splitId);
@@ -812,7 +823,7 @@ export function usePanels() {
           const c = item.content;
           if (!('connectionId' in c) || c.connectionId !== connectionId) return false;
           if (skipDirty) {
-            const key = dirtyKeyForContent(c);
+            const key = dirtyKeyForContent(c, item.id);
             if (key && dirtyItemKeys.has(key)) return false;
           }
           return true;

@@ -43,7 +43,7 @@
     type RevertColumnChange,
   } from '$lib/stores/revert.svelte';
   import { useCellSelection } from '$lib/stores/cellSelection.svelte';
-  import { usePanels } from '$lib/stores/panels.svelte';
+  import { usePanels, dirtyKeyForContent } from '$lib/stores/panels.svelte';
   import { useVirtualRelations } from '$lib/stores/virtualRelations.svelte';
   import VirtualRelationModal from '$lib/components/relations/VirtualRelationModal.svelte';
   import PolymorphicVirtualRelationModal from '$lib/components/relations/PolymorphicVirtualRelationModal.svelte';
@@ -275,7 +275,12 @@
 
   // ── Pending changes ───────────────────────────────────────────────────────
 
-  const _pendingKey = untrack(() => `${connectionId}:${database}:${table}`);
+  // Per tab, so two copies of the same table don't share unsaved edits or new rows.
+  const _pendingKey = untrack(
+    () =>
+      dirtyKeyForContent({ kind: 'table_browser', connectionId, database, table }, itemId) ??
+      `${connectionId}:${database}:${table}`,
+  );
   const _restoredPending = untrack(() => tablePendingState.get(_pendingKey) ?? null);
 
   let pendingChanges = $state<Map<string, Map<string, CellValue>>>(

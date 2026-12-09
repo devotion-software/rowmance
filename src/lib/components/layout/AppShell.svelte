@@ -539,7 +539,7 @@
       settingsStore.set('showSystemItems', !settingsStore.settings.showSystemItems);
     if (action === 'PANEL_CLOSE') {
       const focused = panelStore.focusedPanel.content;
-      const dKey = dirtyKeyForContent(focused);
+      const dKey = dirtyKeyForContent(focused, panelStore.focusedItemId);
       if (dKey && panelStore.isItemDirty(dKey)) {
         confirmCloseFocused = true;
         confirmCloseFocusedKey = dKey;

@@ -200,7 +200,7 @@
   }
 
   function itemIsDirty(item: OpenItem): boolean {
-    const key = dirtyKeyForContent(item.content);
+    const key = dirtyKeyForContent(item.content, item.id);
     return key ? panelStore.isItemDirty(key) : false;
   }
 
@@ -222,7 +222,7 @@
 
   function performBulkClose(action: BulkCloseAction, itemId: string, splitId: string) {
     for (const item of itemsForBulkClose(action, itemId, splitId)) {
-      const key = dirtyKeyForContent(item.content);
+      const key = dirtyKeyForContent(item.content, item.id);
       if (key) {
         clearTablePendingState(key);
         panelStore.setItemDirty(key, false);
@@ -546,7 +546,7 @@
       cancelText="Cancel"
       danger={true}
       onconfirm={() => {
-        const key = dirtyKeyForContent(itemToClose.content);
+        const key = dirtyKeyForContent(itemToClose.content, itemToClose.id);
         if (key) clearTablePendingState(key);
         panelStore.setItemDirty(key ?? '', false);
         panelStore.closeOpenItem(confirmCloseItemId!);
