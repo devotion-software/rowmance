@@ -30,6 +30,7 @@
   import { useConnections } from '$lib/stores/connections.svelte';
   import { useAiChat } from '$lib/stores/aiChat.svelte';
   import CommandPalette from '$lib/components/palette/CommandPalette.svelte';
+  import type { AppCommandDetail } from '$lib/components/palette/palette-commands';
   import GlobalSearch from '$lib/components/palette/GlobalSearch.svelte';
   import ConnectionSwitcher from '$lib/components/palette/ConnectionSwitcher.svelte';
   import RecordingModal from '$lib/components/ui/RecordingModal.svelte';
@@ -281,6 +282,45 @@
     return combineReleaseNotes((await r.json()) as GithubRelease[], fromVersion, toVersion);
   }
 
+  async function checkForUpdates() {
+    try {
+      const result = await updaterApi.updaterCheck();
+      if (result.available && result.version) {
+        pendingUpdate = { version: result.version, notes: result.notes };
+        updateDismissed = false;
+      } else {
+        toast.addToast('Rowmance is up to date.', 'success');
+      }
+    } catch {
+      toast.addToast('Update check failed. Please try again later.', 'error');
+    }
+  }
+
+  async function openFileFromDialog() {
+    const dbExts = getAllFileExtensions().map((e) => e.ext);
+    const filePath = await openFileDialog({
+      multiple: false,
+      filters: [{ name: 'Database & SQL Files', extensions: [...dbExts, 'sql'] }],
+    });
+    if (filePath && typeof filePath === 'string') {
+      await handleFileOpen(filePath);
+    }
+  }
+
+  async function showWhatsNew() {
+    const version = await getVersion();
+    fetch(`https://api.github.com/repos/joe-herbert/rowmance/releases/tags/v${version}`, {
+      headers: { Accept: 'application/vnd.github+json' },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { body?: string } | null) => {
+        const notes = data?.body?.trim() || '';
+        panelStore.openInFocused({ kind: 'release_notes', version, notes });
+      })
+      .catch(() => {
+        panelStore.openInFocused({ kind: 'release_notes', version, notes: '' });
+      });
+  }
   onMount(() => {
     shortcutsStore.load(settings.shortcutPreset);
 
@@ -337,29 +377,8 @@
         settingsStore.set('showSystemItems', !settingsStore.settings.showSystemItems),
       ),
       listen('menu:command-palette', () => openPalette()),
-      listen('menu:check-updates', async () => {
-        try {
-          const result = await updaterApi.updaterCheck();
-          if (result.available && result.version) {
-            pendingUpdate = { version: result.version, notes: result.notes };
-            updateDismissed = false;
-          } else {
-            toast.addToast('Rowmance is up to date.', 'success');
-          }
-        } catch {
-          toast.addToast('Update check failed. Please try again later.', 'error');
-        }
-      }),
-      listen('menu:open-file', async () => {
-        const dbExts = getAllFileExtensions().map((e) => e.ext);
-        const filePath = await openFileDialog({
-          multiple: false,
-          filters: [{ name: 'Database & SQL Files', extensions: [...dbExts, 'sql'] }],
-        });
-        if (filePath && typeof filePath === 'string') {
-          await handleFileOpen(filePath);
-        }
-      }),
+      listen('menu:check-updates', checkForUpdates),
+      listen('menu:open-file', openFileFromDialog),
       listen('file:opened', async (event) => {
         const paths = event.payload as string[];
         for (const p of paths) {
@@ -382,20 +401,7 @@
       }),
       listen('menu:speed-analysis', () => panelStore.openInFocused({ kind: 'speed_analysis' })),
       listen('menu:view-releases', () => panelStore.openInFocused({ kind: 'releases' })),
-      listen('menu:whats-new', async () => {
-        const version = await getVersion();
-        fetch(`https://api.github.com/repos/joe-herbert/rowmance/releases/tags/v${version}`, {
-          headers: { Accept: 'application/vnd.github+json' },
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data: { body?: string } | null) => {
-            const notes = data?.body?.trim() || '';
-            panelStore.openInFocused({ kind: 'release_notes', version, notes });
-          })
-          .catch(() => {
-            panelStore.openInFocused({ kind: 'release_notes', version, notes: '' });
-          });
-      }),
+      listen('menu:whats-new', showWhatsNew),
       listen('menu:split-right', () =>
         panelStore.splitFocused('right', settings.maxHorizontalSplits, settings.maxVerticalSplits),
       ),
@@ -825,6 +831,30 @@
   $effect(() => {
     document.addEventListener('shortcut-action', handleShortcutAction);
     return () => document.removeEventListener('shortcut-action', handleShortcutAction);
+  });
+
+  // Commands the command palette runs through handlers that live here.
+  function handleAppCommand(e: Event) {
+    const { command, panel } = (e as CustomEvent<AppCommandDetail>).detail;
+    if (command === 'open-file') openFileFromDialog();
+    if (command === 'check-updates') checkForUpdates();
+    if (command === 'whats-new') showWhatsNew();
+    if (command === 'connect') handleConnect();
+    if (command === 'disconnect') handleDisconnect();
+    if (command === 'begin-transaction') handleBeginTransaction();
+    if (command === 'commit-transaction') handleCommitTransactionWithReset();
+    if (command === 'rollback-transaction') handleRollbackTransaction();
+    if (command === 'show-right-panel' && panel) {
+      // RightSidebar switches itself when mounted; this covers it being hidden.
+      activeRightPanel = panel as RightPanel;
+      settingsStore.set('rightSidebarPanel', panel);
+      if (!rightVisible) toggleRightSidebar();
+    }
+  }
+
+  $effect(() => {
+    document.addEventListener('app-command', handleAppCommand);
+    return () => document.removeEventListener('app-command', handleAppCommand);
   });
 
   $effect(() => {

@@ -19,6 +19,7 @@
   import DashboardsPanel from '$lib/components/dashboard/DashboardsPanel.svelte';
   import JsonViewerPanel from '$lib/components/json/JsonViewerPanel.svelte';
   import AiChatPanel from '$lib/components/ai/AiChatPanel.svelte';
+  import type { AppCommandDetail } from '$lib/components/palette/palette-commands';
 
   type ActivePanel =
     | 'history'
@@ -73,6 +74,15 @@
     }
     document.addEventListener('focus-right-sidebar', onFocusRightSidebar);
     return () => document.removeEventListener('focus-right-sidebar', onFocusRightSidebar);
+  });
+
+  $effect(() => {
+    function onAppCommand(e: Event) {
+      const { command, panel } = (e as CustomEvent<AppCommandDetail>).detail;
+      if (command === 'show-right-panel' && panel) selectPanel(panel);
+    }
+    document.addEventListener('app-command', onAppCommand);
+    return () => document.removeEventListener('app-command', onAppCommand);
   });
 </script>
 

@@ -1,40 +1,84 @@
 <!--
   CommandPalette — opens on Cmd+K / Ctrl+K.
-  Fuzzy-searches over actions, connections, tables, and saved queries.
+  Fuzzy-searches over actions, connections, dashboards, and saved queries.
   Keyboard-navigable: Arrow Up/Down to move, Enter to execute, Escape to close.
 -->
 <script lang="ts">
   import Fuse from 'fuse.js';
+  import { onMount, tick } from 'svelte';
   import { useConnections } from '$lib/stores/connections.svelte';
   import { usePanels } from '$lib/stores/panels.svelte';
+  import { useSettings } from '$lib/stores/settings.svelte';
+  import { useDashboards } from '$lib/stores/dashboards.svelte';
+  import { useAiChat } from '$lib/stores/aiChat.svelte';
   import {
     SHORTCUT_DEFINITIONS,
+    isMac,
+    useShortcuts,
     type ShortcutAction,
     type ShortcutLocation,
   } from '$lib/stores/shortcuts.svelte';
+  import * as savedQueriesApi from '$lib/tauri/saved_queries';
   import { focusTrap } from '$lib/utils/focus-trap';
-  import type { SavedQuery } from '$lib/types';
+  import type { FileQuery } from '$lib/types';
+  import {
+    dispatchAppCommand,
+    erdContent,
+    formatShortcut,
+    getPaletteCommands,
+    isShortcutActionAvailable,
+    tableViewContent,
+    type PaletteCommandId,
+    type PaletteContext,
+  } from './palette-commands';
 
   interface Props {
-    savedQueries?: SavedQuery[];
     onclose: () => void;
   }
 
-  const { savedQueries = [], onclose }: Props = $props();
+  const { onclose }: Props = $props();
 
   const connections = useConnections();
   const panels = usePanels();
+  const settingsStore = useSettings();
+  const dashboardsStore = useDashboards();
+  const aiChat = useAiChat();
+  const shortcuts = useShortcuts();
 
   let query = $state('');
   let selectedIndex = $state(0);
   let inputEl = $state<HTMLInputElement | undefined>(undefined);
+  let listEl = $state<HTMLUListElement | undefined>(undefined);
+  let savedQueries = $state<FileQuery[]>([]);
+
+  onMount(() => {
+    savedQueriesApi
+      .fileListSavedQueries()
+      .then((result) => {
+        savedQueries = [...result.queries].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      })
+      .catch(() => {});
+  });
 
   // ── Result items ──────────────────────────────────────────────────────────────
 
   type ResultItem =
-    | { kind: 'action'; action: ShortcutAction; label: string; shortcut: string }
-    | { kind: 'connection'; id: string; name: string; dbType: string }
-    | { kind: 'saved_query'; id: string; name: string; sql: string; connectionId: string | null }
+    | {
+        kind: 'action';
+        action: ShortcutAction;
+        label: string;
+        shortcut: string;
+        keywords: string[];
+      }
+    | {
+        kind: 'command';
+        command: PaletteCommandId;
+        label: string;
+        shortcut: string;
+        keywords: string[];
+      }
+    | { kind: 'dashboard'; id: string; name: string }
+    | { kind: 'saved_query'; query: FileQuery; name: string; sql: string }
     | { kind: 'new_editor'; connectionId: string; connectionName: string };
 
   // Query editor and table view commands are handled by those tabs, so they do
@@ -47,13 +91,55 @@
     return locations;
   });
 
+  const paletteContext = $derived.by<PaletteContext>(() => {
+    const focused = panels.focusedPanel.content;
+    let connectionId: string | null = 'connectionId' in focused ? focused.connectionId : null;
+    if (focused.kind === 'ai_chat') {
+      connectionId = aiChat.getById(focused.conversationId)?.connectionId ?? null;
+    }
+    const profile = connectionId ? connections.getById(connectionId) : undefined;
+    return {
+      focused,
+      connection: profile
+        ? {
+            id: profile.id,
+            name: profile.name,
+            connected: connections.isActive(profile.id),
+            safeMode: profile.safeMode,
+            supportsUserManagement: profile.dialectInfo.supportsUserManagement,
+            transactionActive: connections.isTransactionActive(profile.id),
+          }
+        : null,
+      theme: settingsStore.settings.theme,
+      aiEnabled: settingsStore.settings.aiProvider !== 'none',
+      isDev: import.meta.env.DEV,
+    };
+  });
+
   const allItems = $derived.by<ResultItem[]>(() => {
     const items: ResultItem[] = [];
 
     // Actions — only those that can run where the focused tab is.
     for (const def of SHORTCUT_DEFINITIONS) {
       if (!availableLocations.has(def.location)) continue;
-      items.push({ kind: 'action', action: def.action, label: def.label, shortcut: def.vscode });
+      if (!isShortcutActionAvailable(def.action, paletteContext)) continue;
+      items.push({
+        kind: 'action',
+        action: def.action,
+        label: def.label,
+        shortcut: shortcuts.getShortcut(def.action),
+        keywords: [def.group],
+      });
+    }
+
+    for (const cmd of getPaletteCommands(paletteContext)) {
+      items.push({
+        kind: 'command',
+        command: cmd.command,
+        label: cmd.label,
+        shortcut: cmd.shortcut ?? '',
+        keywords: cmd.keywords,
+      });
     }
 
     // Connections (open new editor for each)
@@ -65,15 +151,13 @@
       });
     }
 
+    for (const d of dashboardsStore.dashboards) {
+      items.push({ kind: 'dashboard', id: d.id, name: d.name });
+    }
+
     // Saved queries
     for (const sq of savedQueries) {
-      items.push({
-        kind: 'saved_query',
-        id: sq.id,
-        name: sq.name,
-        sql: sq.sql,
-        connectionId: sq.connectionId,
-      });
+      items.push({ kind: 'saved_query', query: sq, name: sq.name, sql: sq.sql });
     }
 
     return items;
@@ -81,14 +165,21 @@
 
   // ── Fuse.js instances ─────────────────────────────────────────────────────
 
-  type ActionItem = Extract<ResultItem, { kind: 'action' }>;
+  type ActionItem = Extract<ResultItem, { kind: 'action' | 'command' }>;
   type ConnectionItem = Extract<ResultItem, { kind: 'new_editor' }>;
+  type DashboardItem = Extract<ResultItem, { kind: 'dashboard' }>;
   type SavedQueryItem = Extract<ResultItem, { kind: 'saved_query' }>;
 
   const fuseActions = $derived.by(() => {
-    const items = allItems.filter((i): i is ActionItem => i.kind === 'action');
+    const items = allItems.filter(
+      (i): i is ActionItem => i.kind === 'action' || i.kind === 'command',
+    );
     return new Fuse(items, {
-      keys: ['label', 'shortcut'],
+      keys: [
+        { name: 'label', weight: 3 },
+        { name: 'keywords', weight: 1 },
+        { name: 'shortcut', weight: 1 },
+      ],
       threshold: 0.4,
       includeScore: true,
     });
@@ -98,6 +189,15 @@
     const items = allItems.filter((i): i is ConnectionItem => i.kind === 'new_editor');
     return new Fuse(items, {
       keys: ['connectionName'],
+      threshold: 0.4,
+      includeScore: true,
+    });
+  });
+
+  const fuseDashboards = $derived.by(() => {
+    const items = allItems.filter((i): i is DashboardItem => i.kind === 'dashboard');
+    return new Fuse(items, {
+      keys: ['name'],
       threshold: 0.4,
       includeScore: true,
     });
@@ -115,9 +215,11 @@
     return { fuse, items };
   });
 
+  const MAX_RESULTS = 50;
+
   const filtered = $derived.by<ResultItem[]>(() => {
     const q = query.trim();
-    if (!q) return allItems.slice(0, 20);
+    if (!q) return allItems.slice(0, MAX_RESULTS);
 
     const results: ResultItem[] = [];
 
@@ -131,6 +233,10 @@
       results.push(r.item);
     }
 
+    for (const r of fuseDashboards.search(q)) {
+      results.push(r.item);
+    }
+
     // Saved queries — results include the enriched item with sqlSnippet;
     // reconstruct as SavedQueryItem by omitting the extra field.
     const { fuse: sqFuse } = fuseSavedQueries;
@@ -139,14 +245,15 @@
       results.push(original as SavedQueryItem);
     }
 
-    return results.slice(0, 20);
+    return results.slice(0, MAX_RESULTS);
   });
 
   function itemLabel(item: ResultItem): string {
     switch (item.kind) {
       case 'action':
+      case 'command':
         return item.label;
-      case 'connection':
+      case 'dashboard':
         return item.name;
       case 'saved_query':
         return item.name;
@@ -158,9 +265,10 @@
   function itemSubtitle(item: ResultItem): string {
     switch (item.kind) {
       case 'action':
-        return item.shortcut;
-      case 'connection':
-        return item.dbType;
+      case 'command':
+        return formatShortcut(item.shortcut, isMac);
+      case 'dashboard':
+        return 'Dashboard';
       case 'saved_query':
         return item.sql.slice(0, 60);
       case 'new_editor':
@@ -171,9 +279,10 @@
   function itemCategory(item: ResultItem): string {
     switch (item.kind) {
       case 'action':
+      case 'command':
         return 'Actions';
-      case 'connection':
-        return 'Connections';
+      case 'dashboard':
+        return 'Dashboards';
       case 'saved_query':
         return 'Saved Queries';
       case 'new_editor':
@@ -181,7 +290,90 @@
     }
   }
 
-  function executeItem(item: ResultItem) {
+  function openSavedQuery(q: FileQuery) {
+    const existing = panels.openItems.find(
+      (item) => item.content.kind === 'query_editor' && item.content.savedQueryId === q.id,
+    );
+    if (existing) {
+      panels.showItem(existing);
+      return;
+    }
+    const connectionId =
+      q.connectionId ??
+      connections.profiles.find((p) => connections.isActive(p.id))?.id ??
+      connections.profiles[0]?.id ??
+      '';
+    panels.openInFocused({
+      kind: 'query_editor',
+      connectionId,
+      database: q.database ?? undefined,
+      initialSql: q.sql,
+      initialDescription: q.description ?? undefined,
+      initialAnnotations: q.annotations ?? undefined,
+      savedQueryId: q.id,
+      savedQueryName: q.name,
+    });
+  }
+
+  async function runCommand(cmd: PaletteCommandId) {
+    const { focused, connection } = paletteContext;
+    switch (cmd.type) {
+      case 'app':
+        dispatchAppCommand(cmd.detail);
+        break;
+      case 'manage-connections':
+        panels.openInFocused({ kind: 'connections' });
+        break;
+      case 'new-ai-chat':
+        panels.openCopyInFocused({
+          kind: 'ai_chat',
+          conversationId: `draft-${crypto.randomUUID()}`,
+        });
+        break;
+      case 'toggle-status-bar':
+        settingsStore.set('statusBarVisible', !settingsStore.settings.statusBarVisible);
+        break;
+      case 'set-theme':
+        settingsStore.set('theme', cmd.theme);
+        break;
+      case 'view-releases':
+        panels.openInFocused({ kind: 'releases' });
+        break;
+      case 'speed-analysis':
+        panels.openInFocused({ kind: 'speed_analysis' });
+        break;
+      case 'server-admin':
+        if (connection) panels.openInFocused({ kind: 'server_admin', connectionId: connection.id });
+        break;
+      case 'manage-users':
+        if (!connection) break;
+        if (!connection.connected) await connections.connect(connection.id).catch(() => {});
+        panels.openInFocused({ kind: 'user_manager', connectionId: connection.id });
+        break;
+      case 'toggle-safe-mode':
+        if (connection) connections.toggleSafeMode(connection.id).catch(() => {});
+        break;
+      case 'open-erd': {
+        const content = erdContent(focused);
+        if (content) panels.openInFocused(content);
+        break;
+      }
+      case 'table-view': {
+        const content = tableViewContent(focused, cmd.mode);
+        if (content) panels.replaceInFocused(content);
+        break;
+      }
+      case 'import':
+        document.dispatchEvent(new CustomEvent(`menu-import-${cmd.format}`));
+        break;
+    }
+  }
+
+  async function executeItem(item: ResultItem) {
+    // Close first: tab handlers (e.g. the table browser) ignore shortcut actions
+    // unless focus is back inside them, which happens when the palette unmounts.
+    onclose();
+    await tick();
     switch (item.kind) {
       case 'action':
         document.dispatchEvent(
@@ -191,19 +383,19 @@
           }),
         );
         break;
+      case 'command':
+        await runCommand(item.command);
+        break;
       case 'new_editor':
         panels.openInFocused({ kind: 'query_editor', connectionId: item.connectionId });
         break;
-      case 'saved_query': {
-        const connId =
-          item.connectionId ??
-          connections.profiles.find((p) => connections.isActive(p.id))?.id ??
-          '';
-        panels.openInFocused({ kind: 'query_editor', connectionId: connId, initialSql: item.sql });
+      case 'dashboard':
+        panels.openInFocused({ kind: 'dashboard', dashboardId: item.id });
         break;
-      }
+      case 'saved_query':
+        openSavedQuery(item.query);
+        break;
     }
-    onclose();
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -227,6 +419,12 @@
   $effect(() => {
     query; // track
     selectedIndex = 0;
+  });
+
+  // Keep the keyboard selection visible as it moves through a long list.
+  $effect(() => {
+    const rows = listEl?.querySelectorAll<HTMLElement>('.result-item');
+    rows?.[selectedIndex]?.scrollIntoView?.({ block: 'nearest' });
   });
 
   // Focus input on mount.
@@ -281,7 +479,7 @@
       />
     </div>
 
-    <ul id="palette-list" class="results-list" role="listbox">
+    <ul id="palette-list" class="results-list" role="listbox" bind:this={listEl}>
       {#each groupedItems as { item, showCategory }, i (i)}
         {#if showCategory}
           <li class="category-label" role="presentation">
