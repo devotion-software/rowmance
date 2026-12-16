@@ -63,6 +63,7 @@
   import ResultsPanel from '$lib/components/editor/ResultsPanel.svelte';
   import FkSearchPopup from '$lib/components/editor/FkSearchPopup.svelte';
   import * as schemaApi from '$lib/tauri/schema';
+  import { editorSchemaCache } from '$lib/stores/editorSchemaCache';
   import { listVirtualRelations } from '$lib/tauri/virtual_relations';
   import {
     splitStatements,
@@ -850,6 +851,7 @@
         private cmView: EditorView;
         private boundKeyDown: (_e: KeyboardEvent) => void;
         private boundKeyUp: (_e: KeyboardEvent) => void;
+        private boundBlur: () => void;
 
         constructor(view: EditorView) {
           this.cmView = view;
@@ -863,8 +865,16 @@
               this.cmView.dispatch({ effects: modifierEffect.of(false) });
             }
           };
+          // Releasing Cmd/Ctrl while the window is unfocused never delivers a keyup,
+          // which would leave the links highlighted until the next modifier press.
+          this.boundBlur = () => {
+            if (this.cmView.state.field(modifierField)) {
+              this.cmView.dispatch({ effects: modifierEffect.of(false) });
+            }
+          };
           window.addEventListener('keydown', this.boundKeyDown);
           window.addEventListener('keyup', this.boundKeyUp);
+          window.addEventListener('blur', this.boundBlur);
         }
 
         update(update: ViewUpdate) {
@@ -885,6 +895,7 @@
         destroy() {
           window.removeEventListener('keydown', this.boundKeyDown);
           window.removeEventListener('keyup', this.boundKeyUp);
+          window.removeEventListener('blur', this.boundBlur);
         }
       },
       { decorations: (v) => v.decorations },
@@ -942,24 +953,28 @@
     closeFkSearch();
   }
 
+  function applySchemaDatabases(dbs: string[]): void {
+    databases = dbs;
+    if (!selectedDatabase && dbs.length > 0) {
+      selectedDatabase = dbs[0];
+    }
+  }
+
   async function loadSchemaForCompletion(connId: string): Promise<void> {
+    // This component is remounted on every tab switch. Seed from the shared cache so
+    // Cmd/Ctrl-click table links and completions work straight away instead of being
+    // dead until the (one IPC call per database) refresh below finishes.
+    const cachedSchema = editorSchemaCache.get(connId);
     schemaRef.connectionId = connId;
-    schemaRef.tables = [];
+    schemaRef.tables = cachedSchema?.tables ?? [];
     schemaRef.columns = new Map();
+    if (cachedSchema) applySchemaDatabases(cachedSchema.databases);
     try {
-      const dbs = await schemaApi.listDatabases(connId);
-      databases = dbs;
-      if (!selectedDatabase && dbs.length > 0) {
-        selectedDatabase = dbs[0];
-      }
-      const tables: SchemaTable[] = [];
-      for (const db of dbs) {
-        const dbTables = await schemaApi.listTables(connId, db);
-        for (const t of dbTables) {
-          tables.push({ database: db, name: t.name });
-        }
-      }
-      schemaRef.tables = tables;
+      const schema = await editorSchemaCache.load(connId, (dbs) => {
+        if (schemaRef.connectionId === connId) applySchemaDatabases(dbs);
+      });
+      if (schemaRef.connectionId !== connId) return;
+      schemaRef.tables = schema.tables;
     } catch {
       // Schema load failed — completions just won't show table/column names.
     }
