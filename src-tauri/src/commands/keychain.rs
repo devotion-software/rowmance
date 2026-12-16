@@ -1,6 +1,7 @@
 /// Tauri commands for storing and retrieving secrets via the OS keychain.
-/// Entry names follow the pattern "{connection_id}:{secret_type}" where
-/// secret_type is one of: db_password, ssh_password, ssh_key_passphrase.
+/// Each connection's secrets are kept together in one item (see "Per-connection
+/// secret bundle" below). Secret types are db_password, ssh_password,
+/// ssh_key_passphrase and account:{account_id}:db_password.
 ///
 /// On macOS, secrets are written to the legacy (non-DPK) generic-password
 /// keychain. The Data Protection Keychain (`kSecUseDataProtectionKeychain`)
@@ -18,6 +19,9 @@
 #[cfg(not(target_os = "macos"))]
 use keyring::Entry;
 use sqlx::SqlitePool;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+use tauri::State;
 
 use crate::error::AppError;
 
@@ -184,39 +188,359 @@ pub fn read_keychain_secret(service: &str, account: &str) -> Result<Option<Strin
     }
 }
 
+// ── Per-connection secret bundle ──────────────────────────────────────────────
+//
+// All of a connection's secrets (DB password, SSH password or key passphrase,
+// extra accounts' passwords) live in ONE keychain item, account
+// "{connection_id}:secrets", holding a JSON object of secret_type → value.
+//
+// Each keychain item has its own access list, so macOS asks separately for
+// every item it hasn't been told to always allow. Keeping one item per
+// connection means connecting asks at most once, where it used to ask once
+// for the DB password and again for the SSH secret.
+//
+// Older versions stored one item per secret ("{connection_id}:{secret_type}").
+// The first read of a connection that has no bundle yet gathers those
+// items into a new bundle. If any of them can't be read (e.g. the user clicks
+// Deny), no bundle is written: the old items stay the source of truth, changes
+// keep going to them, and the next read tries again. Only a caller that needs
+// one of the unreadable secrets gets an error.
+//
+// The old items aren't deleted once gathered, because deleting can itself
+// prompt. They're ignored once the bundle exists, and they're removed when
+// their secret is cleared or the connection is deleted.
+//
+// Keychain calls can block on a prompt for as long as the user leaves it up,
+// so the async functions below run them on tokio's blocking pool rather than
+// tying up an async worker.
+
+const SERVICE: &str = "rowmance";
+
+/// Secret types stored by older versions, besides the per-account ones.
+const LEGACY_SECRET_TYPES: [&str; 3] = ["db_password", "ssh_password", "ssh_key_passphrase"];
+
+/// Secret values by secret type (e.g. "db_password").
+pub type SecretValues = BTreeMap<String, String>;
+
+/// A connection's secrets as read from the keychain.
+#[derive(Debug, Default, Clone)]
+pub struct ConnectionSecrets {
+    values: SecretValues,
+    /// Secret types whose older per-secret item exists but couldn't be read.
+    unreadable: BTreeSet<String>,
+}
+
+impl ConnectionSecrets {
+    #[cfg(test)]
+    pub fn from_values(values: SecretValues) -> Self {
+        Self {
+            values,
+            unreadable: BTreeSet::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_unreadable(mut self, secret_type: &str) -> Self {
+        self.unreadable.insert(secret_type.to_owned());
+        self
+    }
+
+    /// The stored secret, if any, for when it's needed: errors when it exists
+    /// but the keychain refused to give it, rather than carrying on without it
+    /// (connecting with an empty password just gives a confusing "wrong
+    /// password" error from the database).
+    pub fn require(&self, secret_type: &str) -> Result<Option<String>, AppError> {
+        if self.unreadable.contains(secret_type) {
+            return Err(keychain_error(format!(
+                "access to the {} was denied",
+                describe_secret_type(secret_type)
+            )));
+        }
+        Ok(self.values.get(secret_type).cloned())
+    }
+
+    /// The stored secret, if it could be read; for best-effort uses such as
+    /// copying or exporting.
+    pub fn get(&self, secret_type: &str) -> Option<String> {
+        self.values.get(secret_type).cloned()
+    }
+}
+
+fn describe_secret_type(secret_type: &str) -> &str {
+    match secret_type {
+        "db_password" => "database password",
+        "ssh_password" => "SSH password",
+        "ssh_key_passphrase" => "SSH key passphrase",
+        _ => "account password",
+    }
+}
+
+/// Serialises read-modify-write of bundles, so two quick updates to the same
+/// connection can't lose one another's change.
+static BUNDLE_LOCK: Mutex<()> = Mutex::new(());
+
+fn bundle_account(connection_id: &str) -> String {
+    format!("{connection_id}:secrets")
+}
+
+fn legacy_account(connection_id: &str, secret_type: &str) -> String {
+    format!("{connection_id}:{secret_type}")
+}
+
+/// Keychain secret type for an extra account's password.
+pub fn account_secret_type(account_id: &str) -> String {
+    format!("account:{account_id}:db_password")
+}
+
+fn legacy_secret_types(account_ids: &[String]) -> impl Iterator<Item = String> + '_ {
+    LEGACY_SECRET_TYPES
+        .iter()
+        .map(|t| t.to_string())
+        .chain(account_ids.iter().map(|id| account_secret_type(id)))
+}
+
+fn keychain_error(e: impl std::fmt::Display) -> AppError {
+    AppError::new(
+        "KEYCHAIN_ERROR",
+        format!("Could not read the stored passwords from the system keychain: {e}"),
+    )
+}
+
+fn write_bundle(connection_id: &str, values: &SecretValues) -> Result<(), AppError> {
+    let json = serde_json::to_string(values)
+        .map_err(|e| AppError::new("KEYCHAIN_ERROR", e.to_string()))?;
+    keychain_write(SERVICE, &bundle_account(connection_id), json.as_bytes())
+}
+
+/// Where a connection's secrets currently live.
+enum Stored {
+    Bundle(SecretValues),
+    /// No bundle yet: still in older per-secret items.
+    Legacy(ConnectionSecrets),
+}
+
+/// Reads a connection's secrets, building its bundle from older per-secret
+/// items when there isn't one yet and they can all be read.
+/// Callers must hold `BUNDLE_LOCK`.
+fn read_locked(connection_id: &str, account_ids: &[String]) -> Result<Stored, AppError> {
+    if let Some(json) =
+        read_keychain_secret(SERVICE, &bundle_account(connection_id)).map_err(keychain_error)?
+    {
+        let values = serde_json::from_str(&json)
+            .map_err(|e| keychain_error(format!("the stored data is not valid ({e})")))?;
+        return Ok(Stored::Bundle(values));
+    }
+
+    let mut secrets = ConnectionSecrets::default();
+    for secret_type in legacy_secret_types(account_ids) {
+        match read_keychain_secret(SERVICE, &legacy_account(connection_id, &secret_type)) {
+            Ok(Some(value)) if !value.is_empty() => {
+                secrets.values.insert(secret_type, value);
+            }
+            Ok(_) => {}
+            Err(_) => {
+                secrets.unreadable.insert(secret_type);
+            }
+        }
+    }
+    if secrets.unreadable.is_empty() && !secrets.values.is_empty() {
+        // Best effort: if this fails, the next read just gathers them again.
+        if write_bundle(connection_id, &secrets.values).is_ok() {
+            return Ok(Stored::Bundle(secrets.values));
+        }
+    }
+    Ok(Stored::Legacy(secrets))
+}
+
+fn lock_bundles() -> std::sync::MutexGuard<'static, ()> {
+    BUNDLE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn read_connection_secrets_blocking(
+    connection_id: &str,
+    account_ids: &[String],
+) -> Result<ConnectionSecrets, AppError> {
+    let _guard = lock_bundles();
+    Ok(match read_locked(connection_id, account_ids)? {
+        Stored::Bundle(values) => ConnectionSecrets {
+            values,
+            unreadable: BTreeSet::new(),
+        },
+        Stored::Legacy(secrets) => secrets,
+    })
+}
+
+fn update_connection_secrets_blocking(
+    connection_id: &str,
+    account_ids: &[String],
+    changes: &[(String, Option<String>)],
+) -> Result<(), AppError> {
+    let _guard = lock_bundles();
+    let mut values = match read_locked(connection_id, account_ids)? {
+        Stored::Bundle(values) => values,
+        Stored::Legacy(secrets) if secrets.values.is_empty() && secrets.unreadable.is_empty() => {
+            // Nothing stored anywhere yet: start a bundle.
+            SecretValues::new()
+        }
+        Stored::Legacy(_) => {
+            // Some old items couldn't be read, so they can't be moved into a
+            // bundle yet. Keep making changes to the old items so nothing
+            // goes missing; the next full read moves everything over.
+            for (secret_type, value) in changes {
+                let account = legacy_account(connection_id, secret_type);
+                match value.as_ref().filter(|v| !v.is_empty()) {
+                    Some(v) => keychain_write(SERVICE, &account, v.as_bytes())?,
+                    None => keychain_remove(SERVICE, &account)?,
+                }
+            }
+            return Ok(());
+        }
+    };
+    for (secret_type, value) in changes {
+        match value.as_ref().filter(|v| !v.is_empty()) {
+            Some(v) => {
+                values.insert(secret_type.clone(), v.clone());
+            }
+            None => {
+                values.remove(secret_type);
+                // Otherwise an older per-secret item could be gathered back in
+                // if the bundle is later removed for being empty.
+                keychain_remove(SERVICE, &legacy_account(connection_id, secret_type))?;
+            }
+        }
+    }
+    if values.is_empty() {
+        keychain_remove(SERVICE, &bundle_account(connection_id))
+    } else {
+        write_bundle(connection_id, &values)
+    }
+}
+
+fn delete_connection_secrets_blocking(connection_id: &str, account_ids: &[String]) {
+    let _guard = lock_bundles();
+    let _ = keychain_remove(SERVICE, &bundle_account(connection_id));
+    for secret_type in legacy_secret_types(account_ids) {
+        let _ = keychain_remove(SERVICE, &legacy_account(connection_id, &secret_type));
+    }
+}
+
+/// Runs a keychain operation on tokio's blocking pool.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::new("KEYCHAIN_ERROR", e.to_string()))?
+}
+
+/// Ids of a connection's extra accounts.
+pub async fn connection_account_ids(
+    pool: &SqlitePool,
+    connection_id: &str,
+) -> Result<Vec<String>, AppError> {
+    sqlx::query_scalar::<_, String>("SELECT id FROM connection_accounts WHERE connection_id = ?")
+        .bind(connection_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AppError::new("DB_ERROR", e.to_string()))
+}
+
+/// Reads all of a connection's secrets with a single keychain read (once the
+/// bundle exists). `account_ids` are the connection's extra accounts, needed
+/// only to find their passwords in items written by older versions.
+pub async fn read_connection_secrets(
+    connection_id: &str,
+    account_ids: &[String],
+) -> Result<ConnectionSecrets, AppError> {
+    let (id, ids) = (connection_id.to_owned(), account_ids.to_vec());
+    blocking(move || read_connection_secrets_blocking(&id, &ids)).await
+}
+
+/// Reads all of a connection's secrets, looking up its accounts first.
+pub async fn load_connection_secrets(
+    pool: &SqlitePool,
+    connection_id: &str,
+) -> Result<ConnectionSecrets, AppError> {
+    let account_ids = connection_account_ids(pool, connection_id).await?;
+    read_connection_secrets(connection_id, &account_ids).await
+}
+
+/// Sets (`Some`) or removes (`None`) secrets for a connection.
+/// Empty values count as removal.
+pub async fn update_connection_secrets(
+    connection_id: &str,
+    account_ids: &[String],
+    changes: Vec<(String, Option<String>)>,
+) -> Result<(), AppError> {
+    let (id, ids) = (connection_id.to_owned(), account_ids.to_vec());
+    blocking(move || update_connection_secrets_blocking(&id, &ids, &changes)).await
+}
+
+/// Writes a whole bundle for a connection that has no secrets yet (a new,
+/// duplicated or imported connection).
+pub async fn write_new_connection_secrets(
+    connection_id: &str,
+    values: SecretValues,
+) -> Result<(), AppError> {
+    let values: SecretValues = values.into_iter().filter(|(_, v)| !v.is_empty()).collect();
+    if values.is_empty() {
+        return Ok(());
+    }
+    let id = connection_id.to_owned();
+    blocking(move || {
+        let _guard = lock_bundles();
+        write_bundle(&id, &values)
+    })
+    .await
+}
+
+/// Removes every secret stored for a connection, in both the bundle and the
+/// per-secret items written by older versions.
+pub async fn delete_connection_secrets(connection_id: &str, account_ids: &[String]) {
+    let (id, ids) = (connection_id.to_owned(), account_ids.to_vec());
+    let _ = blocking(move || {
+        delete_connection_secrets_blocking(&id, &ids);
+        Ok(())
+    })
+    .await;
+}
+
 // ── Tauri commands ────────────────────────────────────────────────────────────
 
 /// Store a secret in the OS keychain.
 #[tauri::command]
 pub async fn keychain_store(
+    sqlite: State<'_, SqlitePool>,
     connection_id: String,
     secret_type: String,
     value: String,
 ) -> Result<(), AppError> {
-    let account = format!("{connection_id}:{secret_type}");
-    keychain_write("rowmance", &account, value.as_bytes())
+    let account_ids = connection_account_ids(sqlite.inner(), &connection_id).await?;
+    update_connection_secrets(&connection_id, &account_ids, vec![(secret_type, Some(value))])
+        .await
 }
 
 /// Retrieve a secret from the OS keychain; returns None if not present.
 #[tauri::command]
 pub async fn keychain_retrieve(
+    sqlite: State<'_, SqlitePool>,
     connection_id: String,
     secret_type: String,
 ) -> Result<Option<String>, AppError> {
-    read_keychain_secret("rowmance", &format!("{connection_id}:{secret_type}"))
-        .map_err(|e| AppError::new("KEYCHAIN_ERROR", e))
+    load_connection_secrets(sqlite.inner(), &connection_id)
+        .await?
+        .require(&secret_type)
 }
 
 /// Delete a secret from the OS keychain. No-ops if not present.
 #[tauri::command]
-pub async fn keychain_delete(connection_id: String, secret_type: String) -> Result<(), AppError> {
-    let account = format!("{connection_id}:{secret_type}");
-    keychain_remove("rowmance", &account)
-}
-
-/// Write a secret by service and account — used by other command modules.
-pub fn keychain_write_secret(service: &str, account: &str, value: &str) -> Result<(), AppError> {
-    keychain_write(service, account, value.as_bytes())
+pub async fn keychain_delete(
+    sqlite: State<'_, SqlitePool>,
+    connection_id: String,
+    secret_type: String,
+) -> Result<(), AppError> {
+    let account_ids = connection_account_ids(sqlite.inner(), &connection_id).await?;
+    update_connection_secrets(&connection_id, &account_ids, vec![(secret_type, None)]).await
 }
 
 /// Writes a secret to the legacy (non-DPK) generic-password keychain — the
@@ -281,15 +605,23 @@ pub async fn migrate_passwords_to_keychain(sqlite: &SqlitePool) {
                 if pw.is_empty() {
                     continue;
                 }
-                let account = format!("{}:db_password", row.id);
                 // Only migrate if not already in the keychain. Treat a read
                 // error the same as "not present" here — this is a one-time,
                 // best-effort migration, not the security-sensitive read path.
-                if !matches!(
-                    read_keychain_secret("rowmance", &account),
-                    Ok(Some(_))
-                ) {
-                    let _ = keychain_write("rowmance", &account, pw.as_bytes());
+                let account_ids = connection_account_ids(sqlite, &row.id)
+                    .await
+                    .unwrap_or_default();
+                let stored = read_connection_secrets(&row.id, &account_ids)
+                    .await
+                    .ok()
+                    .and_then(|s| s.get("db_password"));
+                if stored.is_none() {
+                    let _ = update_connection_secrets(
+                        &row.id,
+                        &account_ids,
+                        vec![("db_password".to_owned(), Some(pw))],
+                    )
+                    .await;
                 }
                 // Null out the stored password.
                 let _ = sqlx::query("UPDATE connection_profiles SET password = NULL WHERE id = ?")

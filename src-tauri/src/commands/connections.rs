@@ -5,6 +5,10 @@ use std::sync::Arc;
 use tauri::{Emitter, State};
 use uuid::Uuid;
 
+use crate::commands::keychain::{
+    account_secret_type, connection_account_ids, delete_connection_secrets,
+    load_connection_secrets, write_new_connection_secrets, ConnectionSecrets, SecretValues,
+};
 use crate::commands::tags::{fetch_tags_for_connection, Tag};
 use crate::connections::pool_manager::ConnectionManager;
 use crate::connections::ssh_tunnel::SshTunnelManager;
@@ -106,12 +110,6 @@ async fn fetch_account_rows(
     .map_err(|e| AppError::new("DB_ERROR", e.to_string()))
 }
 
-/// Keychain secret type for an extra account's password, stored under the
-/// owning connection: "{connection_id}:account:{account_id}:db_password".
-fn account_secret_type(account_id: &str) -> String {
-    format!("account:{account_id}:db_password")
-}
-
 /// The username and password to log in with.
 ///
 /// `account_id` picks an extra account; `None` (or an id that no longer
@@ -120,6 +118,7 @@ async fn resolve_credentials(
     pool: &SqlitePool,
     row: &ConnectionProfileRow,
     account_id: Option<&str>,
+    secrets: &ConnectionSecrets,
 ) -> Result<(String, String), AppError> {
     if let Some(account_id) = account_id {
         let account = sqlx::query_as::<_, ConnectionAccountRow>(
@@ -131,12 +130,31 @@ async fn resolve_credentials(
         .await
         .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
         if let Some(account) = account {
-            let password = retrieve_keychain_secret(&row.id, &account_secret_type(&account.id))?
+            let password = secrets
+                .require(&account_secret_type(&account.id))?
                 .unwrap_or_default();
             return Ok((account.username, password));
         }
     }
-    Ok((row.username.clone(), retrieve_keychain_password(&row.id)?))
+    let password = secrets.require("db_password")?.unwrap_or_default();
+    Ok((row.username.clone(), password))
+}
+
+/// The SSH password and key passphrase to open a tunnel with, for the given
+/// auth type (only the one that applies is returned).
+pub(crate) fn ssh_secrets(
+    auth_type: &str,
+    secrets: &ConnectionSecrets,
+) -> Result<(Option<String>, Option<String>), AppError> {
+    let ssh_password = match auth_type {
+        "password" => secrets.require("ssh_password")?,
+        _ => None,
+    };
+    let ssh_key_passphrase = match auth_type {
+        "key" => secrets.require("ssh_key_passphrase")?,
+        _ => None,
+    };
+    Ok((ssh_password, ssh_key_passphrase))
 }
 
 /// Builds a `ConnectionProfile` from a DB row, fetching its attached tags and accounts.
@@ -273,37 +291,6 @@ pub struct ConnectionProfileInput {
     pub ping_interval: Option<i64>,
     #[serde(rename = "safeMode", default)]
     pub safe_mode: bool,
-}
-
-/// Reads the DB password for a connection from the keychain.
-///
-/// Returns an error (rather than silently falling back to an empty password)
-/// when the keychain itself couldn't be read, since connecting with an empty
-/// password in that case produces a confusing "wrong password" error from the
-/// database instead of surfacing the real problem.
-fn retrieve_keychain_password(connection_id: &str) -> Result<String, AppError> {
-    let account = format!("{connection_id}:db_password");
-    crate::commands::keychain::read_keychain_secret("rowmance", &account)
-        .map(|opt| opt.unwrap_or_default())
-        .map_err(|e| {
-            AppError::new(
-                "KEYCHAIN_ERROR",
-                format!("Could not read the stored password from the system keychain: {e}"),
-            )
-        })
-}
-
-fn retrieve_keychain_secret(
-    connection_id: &str,
-    secret_type: &str,
-) -> Result<Option<String>, AppError> {
-    let account = format!("{connection_id}:{secret_type}");
-    crate::commands::keychain::read_keychain_secret("rowmance", &account).map_err(|e| {
-        AppError::new(
-            "KEYCHAIN_ERROR",
-            format!("Could not read the stored {secret_type} from the system keychain: {e}"),
-        )
-    })
 }
 
 // ── Commands ──────────────────────────────────────────────────────────────────
@@ -488,15 +475,10 @@ pub async fn connections_reorder(
 /// Delete a connection profile.
 #[tauri::command]
 pub async fn connections_delete(sqlite: State<'_, SqlitePool>, id: String) -> Result<(), AppError> {
-    // The account rows go with the profile (ON DELETE CASCADE); their keychain
-    // passwords don't, so remove those first.
-    for account in fetch_account_rows(sqlite.inner(), &id).await? {
-        let _ = crate::commands::keychain::keychain_delete(
-            id.clone(),
-            account_secret_type(&account.id),
-        )
-        .await;
-    }
+    // The keychain secrets don't go with the profile row, so remove them first
+    // (while the account rows, needed to find older per-account items, exist).
+    let account_ids = connection_account_ids(sqlite.inner(), &id).await?;
+    delete_connection_secrets(&id, &account_ids).await;
     sqlx::query!("DELETE FROM connection_profiles WHERE id = ?", id)
         .execute(sqlite.inner())
         .await
@@ -531,8 +513,10 @@ pub async fn connections_test(
 
     // Test the given account (or the default one when `account_id` is None),
     // using the provided password if any, else the one stored in the keychain.
+    // One keychain read for everything this test needs.
+    let secrets = load_connection_secrets(sqlite.inner(), &id).await?;
     let (username, stored_password) =
-        resolve_credentials(sqlite.inner(), &row, account_id.as_deref()).await?;
+        resolve_credentials(sqlite.inner(), &row, account_id.as_deref(), &secrets).await?;
     let password = password.filter(|p| !p.is_empty()).unwrap_or(stored_password);
 
     // Create a temporary SSH tunnel if needed, using a distinct key so we don't
@@ -547,16 +531,7 @@ pub async fn connections_test(
             .ssh_user
             .ok_or_else(|| AppError::new("SSH_ERROR", "SSH user not set"))?;
         let auth_type = row.ssh_auth_type.as_deref().unwrap_or("key");
-        let ssh_password = if auth_type == "password" {
-            retrieve_keychain_secret(&id, "ssh_password")?
-        } else {
-            None
-        };
-        let ssh_key_passphrase = if auth_type == "key" {
-            retrieve_keychain_secret(&id, "ssh_key_passphrase")?
-        } else {
-            None
-        };
+        let (ssh_password, ssh_key_passphrase) = ssh_secrets(auth_type, &secrets)?;
 
         let local_port = tunnels
             .create_tunnel(
@@ -712,8 +687,12 @@ pub async fn connections_connect(
                 )
             })?;
 
+    // One keychain read for both the DB login and the SSH tunnel, so macOS
+    // asks at most once per connect.
+    let secrets = load_connection_secrets(sqlite.inner(), &id).await?;
     let (username, password) =
-        resolve_credentials(sqlite.inner(), &row, row.active_account_id.as_deref()).await?;
+        resolve_credentials(sqlite.inner(), &row, row.active_account_id.as_deref(), &secrets)
+            .await?;
 
     let (connect_host, connect_port, new_tunnel) = if row.ssh_enabled {
         if let Some(port) = tunnels.local_port(&id) {
@@ -727,16 +706,7 @@ pub async fn connections_connect(
                 .ssh_user
                 .ok_or_else(|| AppError::new("SSH_ERROR", "SSH user not set"))?;
             let auth_type = row.ssh_auth_type.as_deref().unwrap_or("key");
-            let ssh_password = if auth_type == "password" {
-                retrieve_keychain_secret(&id, "ssh_password")?
-            } else {
-                None
-            };
-            let ssh_key_passphrase = if auth_type == "key" {
-                retrieve_keychain_secret(&id, "ssh_key_passphrase")?
-            } else {
-                None
-            };
+            let (ssh_password, ssh_key_passphrase) = ssh_secrets(auth_type, &secrets)?;
 
             let port = tunnels
                 .create_tunnel(
@@ -1203,15 +1173,13 @@ pub async fn connections_duplicate(
     .await
     .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
 
-    for secret_type in &["db_password", "ssh_password", "ssh_key_passphrase"] {
-        if let Some(secret) = retrieve_keychain_secret(&id, secret_type).ok().flatten() {
-            if !secret.is_empty() {
-                let account = format!("{new_id}:{secret_type}");
-                let _ =
-                    crate::commands::keychain::keychain_write_secret("rowmance", &account, &secret);
-            }
-        }
-    }
+    let old_secrets = load_connection_secrets(sqlite.inner(), &id)
+        .await
+        .unwrap_or_default();
+    let mut new_secrets: SecretValues = ["db_password", "ssh_password", "ssh_key_passphrase"]
+        .iter()
+        .filter_map(|t| old_secrets.get(t).map(|v| (t.to_string(), v)))
+        .collect();
 
     // Copy the extra accounts (with fresh ids) and their keychain passwords,
     // keeping the same account selected.
@@ -1227,18 +1195,14 @@ pub async fn connections_duplicate(
             account.position,
         )
         .await?;
-        if let Some(secret) = retrieve_keychain_secret(&id, &account_secret_type(&account.id))
-            .ok()
-            .flatten()
-            .filter(|s| !s.is_empty())
-        {
-            let key = format!("{new_id}:{}", account_secret_type(&new_account_id));
-            let _ = crate::commands::keychain::keychain_write_secret("rowmance", &key, &secret);
+        if let Some(secret) = old_secrets.get(&account_secret_type(&account.id)) {
+            new_secrets.insert(account_secret_type(&new_account_id), secret);
         }
         if row.active_account_id.as_deref() == Some(account.id.as_str()) {
             new_active_account_id = Some(new_account_id);
         }
     }
+    let _ = write_new_connection_secrets(&new_id, new_secrets).await;
     sqlx::query(
         "UPDATE connection_profiles SET default_account_name = ?, active_account_id = ? WHERE id = ?",
     )
@@ -1354,12 +1318,19 @@ pub async fn connections_set_accounts(
         .await
         .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
 
-    for old in existing
+    let removed: Vec<(String, Option<String>)> = existing
         .iter()
         .filter(|old| !accounts.iter().any(|a| a.id == old.id))
-    {
-        let _ = crate::commands::keychain::keychain_delete(id.clone(), account_secret_type(&old.id))
-            .await;
+        .map(|old| (account_secret_type(&old.id), None))
+        .collect();
+    if !removed.is_empty() {
+        let old_account_ids: Vec<String> = existing.iter().map(|a| a.id.clone()).collect();
+        let _ = crate::commands::keychain::update_connection_secrets(
+            &id,
+            &old_account_ids,
+            removed,
+        )
+        .await;
     }
 
     fetch_connection_profile(pool, &id).await
@@ -1503,15 +1474,16 @@ pub async fn connections_export(
         .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
 
         if let Some(row) = row {
+            let secrets = if include_sensitive {
+                load_connection_secrets(sqlite.inner(), id)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                ConnectionSecrets::default()
+            };
             let mut accounts = Vec::new();
             for account in fetch_account_rows(sqlite.inner(), id).await? {
-                let password = if include_sensitive {
-                    retrieve_keychain_secret(id, &account_secret_type(&account.id))
-                        .ok()
-                        .flatten()
-                } else {
-                    None
-                };
+                let password = secrets.get(&account_secret_type(&account.id));
                 accounts.push(ConnectionExportAccount {
                     name: account.name,
                     username: account.username,
@@ -1521,11 +1493,9 @@ pub async fn connections_export(
 
             let passwords = if include_sensitive {
                 Some(ConnectionExportPasswords {
-                    db_password: retrieve_keychain_secret(id, "db_password").ok().flatten(),
-                    ssh_password: retrieve_keychain_secret(id, "ssh_password").ok().flatten(),
-                    ssh_key_passphrase: retrieve_keychain_secret(id, "ssh_key_passphrase")
-                        .ok()
-                        .flatten(),
+                    db_password: secrets.get("db_password"),
+                    ssh_password: secrets.get("ssh_password"),
+                    ssh_key_passphrase: secrets.get("ssh_key_passphrase"),
                 })
             } else {
                 None
@@ -1611,8 +1581,10 @@ pub async fn connections_get_db_url(
             .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?
             .ok_or_else(|| AppError::new("NOT_FOUND", format!("Connection {id} not found")))?;
 
+    let secrets = load_connection_secrets(sqlite.inner(), &id).await?;
     let (username, password) =
-        resolve_credentials(sqlite.inner(), &row, row.active_account_id.as_deref()).await?;
+        resolve_credentials(sqlite.inner(), &row, row.active_account_id.as_deref(), &secrets)
+            .await?;
 
     let dialect = DialectInfo::for_db_type(&row.db_type);
     if dialect.url_template.is_empty() {
@@ -1717,18 +1689,16 @@ pub async fn connections_import(
 
         connections.register_name(&id, &entry.name);
 
+        let mut secrets = SecretValues::new();
         if let Some(passwords) = entry.passwords {
-            if let Some(pw) = passwords.db_password.filter(|p| !p.is_empty()) {
-                let account = format!("{id}:db_password");
-                let _ = crate::commands::keychain::keychain_write_secret("rowmance", &account, &pw);
-            }
-            if let Some(pw) = passwords.ssh_password.filter(|p| !p.is_empty()) {
-                let account = format!("{id}:ssh_password");
-                let _ = crate::commands::keychain::keychain_write_secret("rowmance", &account, &pw);
-            }
-            if let Some(pw) = passwords.ssh_key_passphrase.filter(|p| !p.is_empty()) {
-                let account = format!("{id}:ssh_key_passphrase");
-                let _ = crate::commands::keychain::keychain_write_secret("rowmance", &account, &pw);
+            for (secret_type, value) in [
+                ("db_password", passwords.db_password),
+                ("ssh_password", passwords.ssh_password),
+                ("ssh_key_passphrase", passwords.ssh_key_passphrase),
+            ] {
+                if let Some(pw) = value {
+                    secrets.insert(secret_type.to_owned(), pw);
+                }
             }
         }
 
@@ -1751,11 +1721,11 @@ pub async fn connections_import(
                 position as i64,
             )
             .await?;
-            if let Some(pw) = account.password.filter(|p| !p.is_empty()) {
-                let key = format!("{id}:{}", account_secret_type(&account_id));
-                let _ = crate::commands::keychain::keychain_write_secret("rowmance", &key, &pw);
+            if let Some(pw) = account.password {
+                secrets.insert(account_secret_type(&account_id), pw);
             }
         }
+        let _ = write_new_connection_secrets(&id, secrets).await;
 
         imported += 1;
     }
@@ -1767,6 +1737,84 @@ pub async fn connections_import(
 mod tests {
     use super::*;
     use crate::db::models::{ConnectionGroupRow, ConnectionProfileRow};
+
+    fn secrets_of(pairs: &[(&str, &str)]) -> ConnectionSecrets {
+        ConnectionSecrets::from_values(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn ssh_secrets_picks_only_the_one_for_the_auth_type() {
+        let secrets = secrets_of(&[("ssh_password", "pw"), ("ssh_key_passphrase", "phrase")]);
+        assert_eq!(
+            ssh_secrets("password", &secrets).unwrap(),
+            (Some("pw".to_owned()), None)
+        );
+        assert_eq!(
+            ssh_secrets("key", &secrets).unwrap(),
+            (None, Some("phrase".to_owned()))
+        );
+        assert_eq!(ssh_secrets("agent", &secrets).unwrap(), (None, None));
+    }
+
+    #[test]
+    fn ssh_secrets_only_fails_when_the_needed_secret_was_denied() {
+        let secrets = secrets_of(&[("ssh_key_passphrase", "phrase")]).with_unreadable("ssh_password");
+        assert!(ssh_secrets("password", &secrets).is_err());
+        assert_eq!(
+            ssh_secrets("key", &secrets).unwrap(),
+            (None, Some("phrase".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_credentials_reads_from_the_loaded_secrets() {
+        let pool = setup_db().await;
+        let row = insert_profile(&pool, "c1", "Conn").await;
+        insert_account(&pool, "a1", "c1", "Admin", "admin", 0)
+            .await
+            .unwrap();
+        let secrets = secrets_of(&[
+            ("db_password", "default-pw"),
+            ("account:a1:db_password", "admin-pw"),
+        ]);
+
+        let default = resolve_credentials(&pool, &row, None, &secrets).await.unwrap();
+        assert_eq!(default, ("user".to_owned(), "default-pw".to_owned()));
+
+        let account = resolve_credentials(&pool, &row, Some("a1"), &secrets)
+            .await
+            .unwrap();
+        assert_eq!(account, ("admin".to_owned(), "admin-pw".to_owned()));
+
+        // A deleted account falls back to the default login.
+        let missing = resolve_credentials(&pool, &row, Some("gone"), &secrets)
+            .await
+            .unwrap();
+        assert_eq!(missing, default);
+
+        assert_eq!(
+            connection_account_ids(&pool, "c1").await.unwrap(),
+            vec!["a1".to_owned()]
+        );
+
+        // A denied, unused account password doesn't stop the default login,
+        // but a denied password that's needed is an error, not an empty one.
+        let denied = secrets_of(&[("db_password", "default-pw")])
+            .with_unreadable("account:a1:db_password");
+        assert_eq!(
+            resolve_credentials(&pool, &row, None, &denied).await.unwrap(),
+            default
+        );
+        let err = resolve_credentials(&pool, &row, Some("a1"), &denied)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "KEYCHAIN_ERROR");
+    }
 
     async fn setup_db() -> SqlitePool {
         let pool = sqlx::SqlitePool::connect(":memory:").await.unwrap();
