@@ -85,6 +85,33 @@
     return () => document.removeEventListener('reveal-in-schema-tree', handleReveal);
   });
 
+  $effect(() => {
+    const handleExpand = (e: Event) => void expandConnection((e as CustomEvent<string>).detail);
+    document.addEventListener('expand-connection-in-tree', handleExpand);
+    return () => document.removeEventListener('expand-connection-in-tree', handleExpand);
+  });
+
+  /** Expand a connection (e.g. a file just opened from Finder) and the folders it's in. */
+  async function expandConnection(connectionId: string): Promise<void> {
+    const profile = connectionStore.profiles.find((p) => p.id === connectionId);
+    if (!profile) return;
+    filterQuery = '';
+    filterCollapseOverrides = new Set();
+    if (profile.groupId === null) {
+      ungroupedExpanded = true;
+    } else {
+      const ancestors: string[] = [];
+      let groupId: string | null = profile.groupId;
+      while (groupId && !ancestors.includes(groupId)) {
+        ancestors.push(groupId);
+        groupId = connectionStore.groups.find((g) => g.id === groupId)?.parentId ?? null;
+      }
+      expandedGroups = addTo(expandedGroups, ...ancestors);
+    }
+    expandedConnections = addTo(expandedConnections, connectionId);
+    await loadDatabases(connectionId);
+  }
+
   // ── Add / edit forms ──────────────────────────────────────────────────────
 
   let showAddForm = $state(false);
@@ -1138,6 +1165,18 @@
     connCtx = null;
     if (!isConnected(profile.id)) await connectionStore.connect(profile.id);
     panelStore.openInFocused({ kind: 'query_editor', connectionId: profile.id });
+  }
+
+  async function ctxSaveToConnections() {
+    if (!connCtx) return;
+    const id = connCtx.profile.id;
+    connCtx = null;
+    try {
+      const saved = await connectionStore.saveUnsaved(id);
+      toast.addToast(`Saved "${saved.name}" to connections.`, 'success');
+    } catch (err) {
+      toast.addToast(`Couldn't save the connection: ${errorMessage(err)}`, 'error', 0);
+    }
   }
 
   async function ctxManageUsers() {
@@ -2732,6 +2771,9 @@
     {/if}
     <CtxItem onclick={ctxOpenServerAdmin}>Server Admin</CtxItem>
     <CtxSep />
+    {#if connCtx.profile.unsaved && connCtx.profile.dialectInfo.isFileBased}
+      <CtxItem onclick={ctxSaveToConnections}>Save to Connections</CtxItem>
+    {/if}
     {#if !connCtx.profile.unsaved}
       <CtxItem
         onclick={() => {

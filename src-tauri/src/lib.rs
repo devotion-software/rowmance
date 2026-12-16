@@ -7,12 +7,14 @@ mod connections;
 mod db;
 mod error;
 mod lib_sql;
+mod opened_files;
 mod sessions;
 mod transactions;
 
 use connections::hooks::{ConnectionHooks, QUIT_TIMEOUT};
 use connections::pool_manager::ConnectionManager;
 use connections::ssh_tunnel::SshTunnelManager;
+use opened_files::OpenedFiles;
 use sessions::SessionManager;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager};
@@ -29,6 +31,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(OpenedFiles::default())
         .setup(|app| {
             // ── Rowmance app menu ──────────────────────────────────────────
             let settings_item =
@@ -354,6 +357,10 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             commands::window::install_titlebar_swizzle();
 
+            // Windows and Linux pass a file opened from the shell as an argument.
+            let args = opened_files::paths_from_args(std::env::args());
+            opened_files::open_paths(app.handle(), args);
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -367,6 +374,7 @@ pub fn run() {
             commands::connections::connections_test_unsaved,
             commands::connections::connections_connect,
             commands::connections::connections_connect_unsaved,
+            commands::connections::connections_save_unsaved,
             commands::connections::connections_disconnect,
             commands::connections::connections_list_active,
             commands::connections::connection_groups_list,
@@ -491,6 +499,8 @@ pub fn run() {
             commands::menu::menu_set_import_csv_enabled,
             // Window
             commands::window::window_set_traffic_light_position,
+            // Files opened from Finder / the shell
+            opened_files::app_take_opened_files,
             // Transactions
             transactions::transaction_begin,
             transactions::transaction_commit,
@@ -549,14 +559,7 @@ pub fn run() {
             }
             #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
             if let tauri::RunEvent::Opened { urls } = event {
-                let paths: Vec<String> = urls
-                    .iter()
-                    .filter_map(|u| u.to_file_path().ok())
-                    .filter_map(|p| p.to_str().map(String::from))
-                    .collect();
-                if !paths.is_empty() {
-                    let _ = app.emit("file:opened", paths);
-                }
+                opened_files::open_paths(app, opened_files::paths_from_urls(&urls));
             }
         });
 }

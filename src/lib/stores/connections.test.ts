@@ -15,6 +15,8 @@ let mockApi: {
   connectToDatabase: ReturnType<typeof vi.fn>;
   disconnectFromDatabase: ReturnType<typeof vi.fn>;
   reorderConnections: ReturnType<typeof vi.fn>;
+  connectUnsaved: ReturnType<typeof vi.fn>;
+  saveUnsavedConnection: ReturnType<typeof vi.fn>;
 };
 
 function makeProfile(overrides: Partial<ConnectionProfile> = {}): ConnectionProfile {
@@ -120,6 +122,8 @@ beforeEach(async () => {
     connectToDatabase: vi.fn().mockResolvedValue(undefined),
     disconnectFromDatabase: vi.fn().mockResolvedValue(undefined),
     reorderConnections: vi.fn().mockResolvedValue(undefined),
+    connectUnsaved: vi.fn(),
+    saveUnsavedConnection: vi.fn(),
   };
 
   vi.doMock('$lib/tauri/connections', () => mockApi);
@@ -343,5 +347,81 @@ describe('getById()', () => {
     const store = useConnections();
     await store.load();
     expect(store.getById('nope')).toBeUndefined();
+  });
+});
+
+describe('unsaved connections', () => {
+  const fileInput: ConnectionProfileInput = {
+    name: 'shop',
+    dbType: 'sqlite',
+    host: '/data/shop.sqlite',
+    port: 0,
+    database: '',
+    username: '',
+  };
+  const fileProfile = () =>
+    makeProfile({ id: 'tmp-1', name: 'shop', dbType: 'sqlite', host: '/data/shop.sqlite' });
+
+  it('saveUnsaved() saves it under the same id and keeps it connected', async () => {
+    mockApi.connectUnsaved.mockResolvedValue(fileProfile());
+    mockApi.saveUnsavedConnection.mockImplementation(async (id: string) => ({
+      ...fileProfile(),
+      id,
+    }));
+
+    const store = useConnections();
+    await store.connectUnsaved(fileInput);
+    expect(store.getById('tmp-1')?.unsaved).toBe(true);
+
+    const saved = await store.saveUnsaved('tmp-1');
+
+    expect(mockApi.saveUnsavedConnection).toHaveBeenCalledWith(
+      'tmp-1',
+      expect.objectContaining({ name: 'shop', dbType: 'sqlite', host: '/data/shop.sqlite' }),
+    );
+    expect(saved.unsaved).toBeUndefined();
+    expect(store.profiles).toHaveLength(1);
+    expect(store.getById('tmp-1')?.unsaved).toBeUndefined();
+    expect(store.isActive('tmp-1')).toBe(true);
+    expect(mockApi.connectToDatabase).not.toHaveBeenCalled();
+    expect(mockApi.disconnectFromDatabase).not.toHaveBeenCalled();
+  });
+
+  it('saveUnsaved() rejects a connection that is already saved', async () => {
+    mockApi.listConnections.mockResolvedValue([makeProfile({ id: 's-1' })]);
+    const store = useConnections();
+    await store.load();
+    await expect(store.saveUnsaved('s-1')).rejects.toThrow();
+    expect(mockApi.saveUnsavedConnection).not.toHaveBeenCalled();
+  });
+
+  it('load() keeps an unsaved connection opened while it was loading', async () => {
+    let finishList: (profiles: ConnectionProfile[]) => void = () => {};
+    mockApi.listConnections.mockReturnValue(new Promise((r) => (finishList = r)));
+    mockApi.connectUnsaved.mockResolvedValue(fileProfile());
+
+    const store = useConnections();
+    const loading = store.load();
+    await store.connectUnsaved(fileInput);
+    finishList([makeProfile({ id: 's-1' })]);
+    await loading;
+
+    expect(store.profiles.map((p) => p.id)).toEqual(['s-1', 'tmp-1']);
+    expect(store.isActive('tmp-1')).toBe(true);
+  });
+
+  it('whenLoaded() waits for the load in progress', async () => {
+    let finishList: (profiles: ConnectionProfile[]) => void = () => {};
+    mockApi.listConnections.mockReturnValue(new Promise((r) => (finishList = r)));
+
+    const store = useConnections();
+    void store.load();
+    let done = false;
+    const waiting = store.whenLoaded().then(() => (done = true));
+    await Promise.resolve();
+    expect(done).toBe(false);
+    finishList([makeProfile({ id: 's-1' })]);
+    await waiting;
+    expect(store.getById('s-1')).toBeDefined();
   });
 });

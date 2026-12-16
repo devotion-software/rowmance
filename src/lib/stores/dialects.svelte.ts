@@ -4,7 +4,8 @@ import type { DialectInfo } from '$lib/types';
 
 let _dialects = $state<Map<string, DialectInfo>>(new Map());
 
-listDialects()
+/** Resolves once the dialects have loaded (or failed to). */
+export const dialectsLoaded: Promise<void> = listDialects()
   .then((entries) => {
     _dialects = new Map(entries.map(({ dbType, dialect }) => [dbType, dialect]));
   })

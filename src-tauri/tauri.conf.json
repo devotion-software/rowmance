@@ -50,7 +50,7 @@
     },
     "fileAssociations": [
       {
-        "ext": ["sqlite", "db", "sqlite3"],
+        "ext": ["sqlite", "db", "sqlite3", "db3", "s3db"],
         "name": "SQLite Database",
         "description": "SQLite Database File",
         "mimeType": "application/x-sqlite3",

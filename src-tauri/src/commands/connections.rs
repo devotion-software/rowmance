@@ -363,6 +363,46 @@ pub async fn connections_create(
     input: ConnectionProfileInput,
 ) -> Result<ConnectionProfile, AppError> {
     let id = Uuid::new_v4().to_string();
+    insert_connection_profile(sqlite.inner(), &connections, &id, input).await
+}
+
+/// Save a connection opened with `connections_connect_unsaved` (e.g. a SQLite
+/// file opened from Finder) as a normal profile. It keeps the same id, so the
+/// open pool, tree and tabs carry on without reconnecting.
+#[tauri::command]
+pub async fn connections_save_unsaved(
+    sqlite: State<'_, SqlitePool>,
+    connections: State<'_, Arc<ConnectionManager>>,
+    id: String,
+    input: ConnectionProfileInput,
+) -> Result<ConnectionProfile, AppError> {
+    if !connections.is_active(&id) {
+        return Err(AppError::new(
+            "NOT_CONNECTED",
+            "This connection is no longer open. Open it again to save it.",
+        ));
+    }
+    let exists: Option<(String,)> =
+        sqlx::query_as("SELECT id FROM connection_profiles WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(sqlite.inner())
+            .await
+            .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
+    if exists.is_some() {
+        return Err(AppError::new(
+            "ALREADY_SAVED",
+            "This connection is already saved.",
+        ));
+    }
+    insert_connection_profile(sqlite.inner(), &connections, &id, input).await
+}
+
+async fn insert_connection_profile(
+    sqlite: &SqlitePool,
+    connections: &ConnectionManager,
+    id: &str,
+    input: ConnectionProfileInput,
+) -> Result<ConnectionProfile, AppError> {
     let now = chrono::Utc::now().to_rfc3339();
     let pool_max = input.pool_max.unwrap_or(5);
 
@@ -383,7 +423,7 @@ pub async fn connections_create(
         )
         "#,
     )
-    .bind(&id)
+    .bind(id)
     .bind(&input.group_id)
     .bind(&input.name)
     .bind(&input.db_type)
@@ -410,20 +450,20 @@ pub async fn connections_create(
     .bind(&now)
     .bind(command_to_store(&input.before_connect_command))
     .bind(command_to_store(&input.after_disconnect_command))
-    .execute(sqlite.inner())
+    .execute(sqlite)
     .await
     .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
 
     let row =
         sqlx::query_as::<_, ConnectionProfileRow>("SELECT * FROM connection_profiles WHERE id = ?")
-            .bind(&id)
-            .fetch_one(sqlite.inner())
+            .bind(id)
+            .fetch_one(sqlite)
             .await
             .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
 
-    connections.register_name(&id, &row.name);
+    connections.register_name(id, &row.name);
 
-    to_profile(sqlite.inner(), row).await
+    to_profile(sqlite, row).await
 }
 
 /// Update an existing connection profile.
@@ -2815,5 +2855,38 @@ mod tests {
             .wait_for_after_command("c1", std::time::Duration::from_secs(10))
             .await;
         assert!(stopped.exists(), "the after-command should have run");
+    }
+
+    #[tokio::test]
+    async fn insert_connection_profile_keeps_the_given_id() {
+        let pool = SqlitePool::connect(":memory:").await.unwrap();
+        sqlx::migrate!("src/db/migrations")
+            .run(&pool)
+            .await
+            .unwrap();
+        let connections = ConnectionManager::new();
+        let input: ConnectionProfileInput = serde_json::from_value(serde_json::json!({
+            "name": "shop",
+            "dbType": "sqlite",
+            "host": "/data/shop.sqlite",
+            "port": 0,
+            "database": "",
+            "username": "",
+        }))
+        .unwrap();
+
+        let saved = insert_connection_profile(&pool, &connections, "tmp-1", input)
+            .await
+            .unwrap();
+
+        assert_eq!(saved.id, "tmp-1");
+        assert_eq!(saved.name, "shop");
+        assert_eq!(saved.host, "/data/shop.sqlite");
+        let (count,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM connection_profiles WHERE id = 'tmp-1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 1);
     }
 }

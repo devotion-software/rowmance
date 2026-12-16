@@ -88,6 +88,15 @@ export async function connectUnsaved(
   });
 }
 
+/** Save a connection opened with `connectUnsaved` as a normal profile. It keeps
+ * the same id, so it stays connected and its tabs carry on. */
+export async function saveUnsavedConnection(
+  id: string,
+  input: ConnectionProfileInput,
+): Promise<ConnectionProfile> {
+  return invoke<ConnectionProfile>('connections_save_unsaved', { id, input });
+}
+
 /** Close a connection. `keepHooks` skips its after-disconnecting command
  * (and the next connect's before-command) because it's about to reconnect. */
 export async function disconnectFromDatabase(id: string, keepHooks?: boolean): Promise<void> {

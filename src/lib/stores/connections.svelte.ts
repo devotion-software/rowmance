@@ -12,6 +12,7 @@ import type {
 } from '$lib/types';
 import * as api from '$lib/tauri/connections';
 import { errorMessage } from '$lib/utils/errors';
+import { profileToInput } from '$lib/utils/openedFiles';
 
 // ── State ─────────────────────────────────────────────────────────────────────
 
@@ -24,6 +25,27 @@ let connectedAt = $state<Map<string, Date>>(new Map());
 let transactionIds = $state<Set<string>>(new Set());
 let txQueries = $state<Map<string, string[]>>(new Map());
 let txDatabases = $state<Map<string, string | undefined>>(new Map());
+let loading: Promise<void> | null = null;
+
+async function loadProfiles(): Promise<void> {
+  let loaded: ConnectionProfile[];
+  [loaded, groups] = await Promise.all([api.listConnections(), api.listConnectionGroups()]);
+  const ids = await api.listActiveConnections();
+  // Read after the awaits, so an unsaved connection opened meanwhile (e.g. a
+  // file opened at launch) is kept. Untracked, so the effect that called
+  // load() doesn't come to depend on the state it writes and loop.
+  const [previousProfiles, previousActive] = untrack(() => [profiles, activeIds] as const);
+  // Unsaved connections live only in the backend's in-memory pool registry,
+  // never in SQLite, so `listConnections()` won't return them — preserve any
+  // still active, and drop any that have since been disconnected.
+  const unsavedProfiles = previousProfiles.filter(
+    (p) => p.unsaved && (ids.includes(p.id) || previousActive.has(p.id)),
+  );
+  activeIds = new Set([...ids, ...unsavedProfiles.map((p) => p.id)]);
+  const now = new Date();
+  connectedAt = new Map([...activeIds].map((id) => [id, now]));
+  profiles = [...loaded, ...unsavedProfiles];
+}
 
 // ── Public interface ──────────────────────────────────────────────────────────
 
@@ -46,24 +68,14 @@ export function useConnections() {
     },
 
     /** Load all profiles and groups from the backend. Call once at startup. */
-    async load() {
-      // Read via untrack — this runs synchronously (before the first await) inside
-      // whatever effect called load(), and a tracked read here would make that
-      // effect depend on `profiles`. Since this function also writes `profiles`,
-      // that would re-trigger the calling effect every time load() runs, which
-      // calls load() again — an infinite loop.
-      const previousProfiles = untrack(() => profiles);
-      let loaded: ConnectionProfile[];
-      [loaded, groups] = await Promise.all([api.listConnections(), api.listConnectionGroups()]);
-      const ids = await api.listActiveConnections();
-      activeIds = new Set(ids);
-      const now = new Date();
-      connectedAt = new Map(ids.map((id) => [id, now]));
-      // Unsaved connections live only in the backend's in-memory pool registry,
-      // never in SQLite, so `listConnections()` won't return them — preserve any
-      // still active, and drop any that have since been disconnected.
-      const unsavedProfiles = previousProfiles.filter((p) => p.unsaved && activeIds.has(p.id));
-      profiles = [...loaded, ...unsavedProfiles];
+    load(): Promise<void> {
+      loading = loadProfiles();
+      return loading;
+    },
+
+    /** Resolves once the latest load() has finished (or failed). */
+    async whenLoaded(): Promise<void> {
+      await loading?.catch(() => {});
     },
 
     /** Create a new connection profile. */
@@ -269,6 +281,18 @@ export function useConnections() {
       activeIds = new Set([...activeIds, profile.id]);
       connectedAt = new Map([...connectedAt, [profile.id, new Date()]]);
       return profile;
+    },
+
+    /**
+     * Save an unsaved connection as a normal profile. It keeps its id, so it
+     * stays connected and its tree and tabs carry on.
+     */
+    async saveUnsaved(id: string): Promise<ConnectionProfile> {
+      const profile = profiles.find((p) => p.id === id);
+      if (!profile?.unsaved) throw new Error('This connection is already saved.');
+      const saved = await api.saveUnsavedConnection(id, profileToInput(profile));
+      profiles = profiles.map((p) => (p.id === id ? saved : p));
+      return saved;
     },
 
     /**

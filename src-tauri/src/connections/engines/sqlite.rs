@@ -897,7 +897,13 @@ pub fn dialect_info(db_type: &str) -> Option<crate::connections::types::DialectI
             editor_dialect: "sql".into(),
             explain_format: "sqlite_queryplan".into(),
             system_databases: vec![],
-            file_extensions: vec!["sqlite".into(), "db".into(), "sqlite3".into()],
+            file_extensions: vec![
+                "sqlite".into(),
+                "db".into(),
+                "sqlite3".into(),
+                "db3".into(),
+                "s3db".into(),
+            ],
         }),
         _ => None,
     }

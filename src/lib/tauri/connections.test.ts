@@ -12,6 +12,7 @@ import {
   listConnectionGroups,
   createConnectionGroup,
   deleteConnectionGroup,
+  saveUnsavedConnection,
   previewConnectionImport,
   importConnections,
 } from './connections';
@@ -150,6 +151,22 @@ describe('deleteConnectionGroup', () => {
     mockInvoke.mockResolvedValue(undefined);
     await deleteConnectionGroup('g-id');
     expect(mockInvoke).toHaveBeenCalledWith('connection_groups_delete', { id: 'g-id' });
+  });
+});
+
+describe('saveUnsavedConnection', () => {
+  it('invokes connections_save_unsaved with the id and input', async () => {
+    const input = {
+      name: 'shop',
+      dbType: 'sqlite',
+      host: '/x.db',
+      port: 0,
+      database: '',
+      username: '',
+    };
+    mockInvoke.mockResolvedValue({ id: 'tmp-1' });
+    await saveUnsavedConnection('tmp-1', input);
+    expect(mockInvoke).toHaveBeenCalledWith('connections_save_unsaved', { id: 'tmp-1', input });
   });
 });
 

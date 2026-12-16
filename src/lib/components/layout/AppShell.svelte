@@ -38,7 +38,15 @@
   import { useRecording } from '$lib/stores/recording.svelte';
   import { useRevert } from '$lib/stores/revert.svelte';
   import { useDashboards } from '$lib/stores/dashboards.svelte';
-  import { getAllFileExtensions } from '$lib/stores/dialects.svelte';
+  import { dialectsLoaded, getAllFileExtensions } from '$lib/stores/dialects.svelte';
+  import { takeOpenedFiles } from '$lib/tauri/openedFiles';
+  import {
+    classifyOpenedFile,
+    fileConnectionInput,
+    fileName,
+    findFileConnection,
+    pickSqlFileConnection,
+  } from '$lib/utils/openedFiles';
   import * as updaterApi from '$lib/tauri/updater';
   import * as txApi from '$lib/tauri/transactions';
   import { errorMessage, isNotConnectedError } from '$lib/utils/errors';
@@ -218,22 +226,57 @@
     panelStore.openInFocused({ kind: 'settings' });
   }
 
-  async function openFileBasedDb(filePath: string, dbType: string) {
-    const filename = filePath.split('/').pop() ?? filePath;
-    const extPattern = /\.[^.]+$/i;
-    const name = filename.replace(extPattern, '');
+  /** Show a connection in the tree, opening the left sidebar if it's hidden. */
+  function revealConnectionInTree(connectionId: string) {
+    const reveal = () =>
+      document.dispatchEvent(
+        new CustomEvent('expand-connection-in-tree', { detail: connectionId }),
+      );
+    if (!leftVisible) {
+      leftVisible = true;
+      settingsStore.set('leftSidebarVisible', true);
+      requestAnimationFrame(reveal);
+    } else {
+      reveal();
+    }
+  }
+
+  async function saveFileConnection(connectionId: string) {
     try {
-      const profile = await connectionsStore.create({
-        name,
-        dbType,
-        host: filePath,
-        port: 0,
-        database: '',
-        username: '',
-      });
-      await connectionsStore.connect(profile.id);
+      const saved = await connectionsStore.saveUnsaved(connectionId);
+      toast.addToast(`Saved "${saved.name}" to connections.`, 'success');
     } catch (err) {
-      toast.addToast(`Failed to open ${filename}: ${errorMessage(err)}`, 'error');
+      toast.addToast(`Couldn't save the connection: ${errorMessage(err)}`, 'error', 0);
+    }
+  }
+
+  /**
+   * Open a database file for viewing. Uses the saved connection for this file
+   * if there is one, else an unsaved one (reused if the file is already open),
+   * which the user can then save to their connections.
+   */
+  async function openFileBasedDb(filePath: string, dbType: string) {
+    const name = fileName(filePath);
+    await connectionsStore.whenLoaded();
+    const existing = findFileConnection(connectionsStore.profiles, dbType, filePath, (id) =>
+      connectionsStore.isActive(id),
+    );
+    try {
+      if (existing) {
+        if (!connectionsStore.isActive(existing.id)) await connectionsStore.connect(existing.id);
+        revealConnectionInTree(existing.id);
+        return;
+      }
+      const profile = await connectionsStore.connectUnsaved(fileConnectionInput(filePath, dbType));
+      revealConnectionInTree(profile.id);
+      toast.addToast(`Opened ${name} without saving it to your connections.`, 'info', 8000, {
+        label: 'Save to Connections',
+        onClick: () => {
+          if (connectionsStore.getById(profile.id)?.unsaved) void saveFileConnection(profile.id);
+        },
+      });
+    } catch (err) {
+      toast.addToast(`Failed to open ${name}: ${errorMessage(err)}`, 'error');
     }
   }
 
@@ -245,25 +288,37 @@
       toast.addToast(`Failed to read SQL file: ${errorMessage(err)}`, 'error');
       return;
     }
+    await connectionsStore.whenLoaded();
     const focused = panelStore.focusedPanel.content;
-    const connectionId =
-      'connectionId' in focused
-        ? focused.connectionId
-        : ([...connectionsStore.activeIds][0] ?? null);
+    const connectionId = pickSqlFileConnection(
+      'connectionId' in focused ? focused.connectionId : null,
+      connectionsStore.profiles,
+      (id) => connectionsStore.isActive(id),
+    );
     if (connectionId) {
       panelStore.openInFocused({ kind: 'query_editor', connectionId, initialSql: content });
     } else {
-      toast.addToast('Connect to a database to open SQL files.', 'info');
+      toast.addToast(`Add a connection to open ${fileName(filePath)}.`, 'info');
     }
   }
 
   async function handleFileOpen(filePath: string) {
-    const ext = filePath.split('.').pop()?.toLowerCase() ?? '';
-    const match = getAllFileExtensions().find((e) => e.ext === ext);
-    if (match) {
-      await openFileBasedDb(filePath, match.dbType);
-    } else if (ext === 'sql') {
+    await dialectsLoaded;
+    const opened = classifyOpenedFile(filePath, getAllFileExtensions());
+    if (opened?.kind === 'database') {
+      await openFileBasedDb(filePath, opened.dbType);
+    } else if (opened?.kind === 'sql') {
       await openSqlFile(filePath);
+    } else {
+      toast.addToast(`Rowmance can't open ${fileName(filePath)}.`, 'error');
+    }
+  }
+
+  /** Files opened from Finder, the Dock or the shell, one at a time in order. */
+  let fileOpenQueue: Promise<void> = Promise.resolve();
+  function openFiles(paths: string[]) {
+    for (const path of paths) {
+      fileOpenQueue = fileOpenQueue.then(() => handleFileOpen(path)).catch(() => {});
     }
   }
 
@@ -398,12 +453,7 @@
       listen('menu:command-palette', () => openPalette()),
       listen('menu:check-updates', checkForUpdates),
       listen('menu:open-file', openFileFromDialog),
-      listen('file:opened', async (event) => {
-        const paths = event.payload as string[];
-        for (const p of paths) {
-          await handleFileOpen(p);
-        }
-      }),
+      listen<string[]>('file:opened', (event) => openFiles(event.payload)),
       listen('menu:import-csv', () => {
         if (!isConnected) {
           toast.addToast('No active connection. Connect to a database first.', 'error');
@@ -445,6 +495,11 @@
       }),
     ]).then((unlisteners) => {
       unlistenFn = () => unlisteners.forEach((u) => u());
+      // Now that `file:opened` is being listened for, open any file that
+      // arrived before (e.g. the one the app was launched to open).
+      takeOpenedFiles()
+        .then(openFiles)
+        .catch(() => {});
     });
 
     window.addEventListener('resize', syncTrafficLightPosition);
