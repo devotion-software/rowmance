@@ -13,6 +13,7 @@ export type SavedQueryEditorState = {
 };
 
 const cache = new Map<string, SavedQueryEditorState>();
+const listeners = new Set<() => void>();
 
 export const queryEditorCache = {
   get(editorId: string): SavedQueryEditorState | undefined {
@@ -20,8 +21,14 @@ export const queryEditorCache = {
   },
   save(editorId: string, state: SavedQueryEditorState) {
     cache.set(editorId, state);
+    listeners.forEach((listener) => listener());
   },
   delete(editorId: string) {
     cache.delete(editorId);
+  },
+  /** Call listener after every save. Returns an unsubscribe function. */
+  subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
   },
 };

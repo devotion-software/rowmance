@@ -11,6 +11,7 @@ import type { PanelState, PanelKind, SplitNode, SplitChild } from '$lib/types';
 import { queryEditorCache, type SavedQueryEditorState } from './queryEditorState';
 import { clearTableFilterCache } from '$lib/stores/tableBrowserFilterCache';
 import { useSettings } from './settings.svelte';
+import type { LiveSession, SessionLayout, SnapshotNode } from '$lib/utils/sessionSnapshot';
 
 export interface OpenItem {
   id: string;
@@ -1382,6 +1383,106 @@ export function usePanels() {
           });
         }
       }
+    },
+
+    // ── Session snapshot ────────────────────────────────────────────────────
+
+    /** Plain copy of the layout and open items, for the session snapshot. */
+    exportSession(): LiveSession {
+      const splits: LiveSession['splits'] = {};
+      for (const [splitId, state] of splitStates) {
+        splits[splitId] = {
+          items: state.openItems.map((i) => ({ id: i.id, content: $state.snapshot(i.content) })),
+          focusedItemId: state.focusedItemId,
+        };
+      }
+      return { layout: $state.snapshot(layout), splits, focusedSplitId: focusedSplitIdState };
+    },
+
+    /**
+     * Replace the layout with a restored session. Query editors get fresh
+     * editor ids with their text seeded into the editor cache. Tabs already
+     * open (e.g. What's New, a file opened at launch) are kept, appended to
+     * the restored focused split. Returns the restored items.
+     */
+    importSession(session: SessionLayout): OpenItem[] {
+      if (session.splits.length === 0) return [];
+      const existing = getAllLeafIds(layout).flatMap((splitId) => {
+        const state = splitStates.get(splitId);
+        return (state?.openItems ?? []).map((item) => ({
+          item,
+          focused: splitId === focusedSplitIdState && state?.focusedItemId === item.id,
+        }));
+      });
+
+      const now = Date.now();
+      const restored: OpenItem[] = [];
+      const splitIds = session.splits.map(() => createId());
+      const newStates = new Map<string, SplitState>();
+      session.splits.forEach((split, index) => {
+        const items: OpenItem[] = split.tabs.map((tab) => {
+          let content = tab.content;
+          if (content.kind === 'query_editor') {
+            const editorId = createId();
+            content = { ...content, editorId };
+            queryEditorCache.save(editorId, {
+              sql: tab.query?.sql ?? content.initialSql ?? '',
+              results: [],
+              executedStatements: [],
+              selectedDatabase: tab.query?.database ?? content.database ?? '',
+              description: tab.query?.description ?? content.initialDescription,
+              annotations: tab.query?.annotations ?? content.initialAnnotations,
+            });
+            // Mirror QueryEditor's own dirty check so closing a restored tab that was
+            // never shown still asks before discarding its text.
+            const q = tab.query;
+            const dirty = content.savedQueryId
+              ? q?.sql !== undefined || q?.description !== undefined
+              : !!q?.sql?.trim() || !!q?.description?.trim();
+            if (dirty) dirtyItemKeys = new Set([...dirtyItemKeys, `query:${editorId}`]);
+          }
+          return { id: createId(), content, lastViewedAt: now };
+        });
+        restored.push(...items);
+        const active = split.active !== null ? items[split.active] : undefined;
+        const focused = active ?? items[0] ?? null;
+        if (focused) focused.lastViewedAt = now + 1;
+        newStates.set(splitIds[index], {
+          id: splitIds[index],
+          openItems: items,
+          focusedItemId: focused?.id ?? null,
+        });
+      });
+
+      const toSplitNode = (node: SnapshotNode): SplitNode =>
+        node.type === 'leaf'
+          ? { type: 'leaf', splitId: splitIds[node.split] }
+          : {
+              type: 'container',
+              containerId: createId(),
+              direction: node.direction,
+              children: node.children.map((c) => ({ node: toSplitNode(c.node), size: c.size })),
+            };
+
+      const targetSplitId = splitIds[session.focusedSplit] ?? splitIds[0];
+      const target = newStates.get(targetSplitId);
+      if (target) {
+        const keep = existing.filter(
+          ({ item }) => !target.openItems.some((i) => sameContent(i.content, item.content)),
+        );
+        target.openItems = [...target.openItems, ...keep.map((e) => e.item)];
+        // A dashboard here was auto-opened into the empty panel, not chosen by the user.
+        const focusedExisting = keep.find((e) => e.focused && e.item.content.kind !== 'dashboard');
+        if (focusedExisting) target.focusedItemId = focusedExisting.item.id;
+      }
+
+      for (const splitId of getAllLeafIds(layout)) {
+        if (!newStates.has(splitId)) deleteSplitState(splitId);
+      }
+      splitStates = new Map([...splitStates, ...newStates]);
+      layout = toSplitNode(session.layout);
+      focusedSplitIdState = targetSplitId;
+      return restored;
     },
 
     /** Update saved query metadata on a query_editor open item across all splits. */

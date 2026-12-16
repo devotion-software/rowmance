@@ -27,6 +27,10 @@
   import AiChatTabPanel from '$lib/components/ai/AiChatTabPanel.svelte';
   import EmptyPanelPlaceholder from '$lib/components/layout/EmptyPanelPlaceholder.svelte';
   import NoTabsMessage from '$lib/components/layout/NoTabsMessage.svelte';
+  import RestoredTabPlaceholder from '$lib/components/layout/RestoredTabPlaceholder.svelte';
+  import { useSessionRestore } from '$lib/stores/sessionRestore.svelte';
+  import { useConnections } from '$lib/stores/connections.svelte';
+  import { contentConnectionId } from '$lib/utils/sessionSnapshot';
 
   interface Props {
     panel: PanelState;
@@ -42,6 +46,21 @@
   const dashboardsStore = useDashboards();
 
   const emptyPanelMode = $derived(settingsStore.settings.emptyPanelMode ?? 'full');
+
+  const sessionRestore = useSessionRestore();
+  const connections = useConnections();
+
+  // A tab reopened from the last session waits for its connection to be opened
+  // (or, for a dashboard, for the user) before loading anything.
+  const dormant = $derived.by(() => {
+    if (!sessionRestore.isDormant(itemId)) return false;
+    const connectionId = contentConnectionId(panel.content);
+    return !connectionId || !connections.isActive(connectionId);
+  });
+
+  $effect(() => {
+    if (!dormant && sessionRestore.isDormant(itemId)) sessionRestore.wake(itemId);
+  });
 
   // When a non-table panel gains focus, clear any stale status bar state.
   $effect(() => {
@@ -65,7 +84,9 @@
   role="region"
   aria-label={panelStore.getSplitLabel(splitId)}
 >
-  {#if panel.content.kind === 'query_editor'}
+  {#if dormant}
+    <RestoredTabPlaceholder content={panel.content} onload={() => sessionRestore.wake(itemId)} />
+  {:else if panel.content.kind === 'query_editor'}
     {#key panel.content.editorId}
       <QueryEditor
         connectionId={panel.content.connectionId}

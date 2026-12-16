@@ -52,6 +52,11 @@
   import SidebarLeftIcon from '$lib/components/icons/SidebarLeftIcon.svelte';
   import SidebarRightIcon from '$lib/components/icons/SidebarRightIcon.svelte';
   import { queryEditorCache } from '$lib/stores/queryEditorState';
+  import {
+    clearSavedSession,
+    scheduleSessionSave,
+    startSessionPersistence,
+  } from '$lib/stores/sessionRestore.svelte';
   import { listen } from '@tauri-apps/api/event';
   import { getVersion } from '@tauri-apps/api/app';
   import {
@@ -321,6 +326,20 @@
         panelStore.openInFocused({ kind: 'release_notes', version, notes: '' });
       });
   }
+
+  // ── Reopen tabs from last session ─────────────────────────────────────────
+
+  onMount(() => startSessionPersistence());
+
+  $effect(() => {
+    if (!settings.reopenTabsOnStartup) {
+      untrack(clearSavedSession);
+      return;
+    }
+    panelStore.exportSession();
+    untrack(scheduleSessionSave);
+  });
+
   onMount(() => {
     shortcutsStore.load(settings.shortcutPreset);
 

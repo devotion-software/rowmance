@@ -126,6 +126,7 @@
       'openItemsLocation',
       'tabCloseFocusBehavior',
       'newTabPosition',
+      'reopenTabsOnStartup',
       'emptyPanelMode',
       'emptyPanelDashboardId',
       'confirmCloseUnsavedQuery',
@@ -1511,6 +1512,20 @@
                 'newTabPosition',
                 v as 'start' | 'end' | 'before-current' | 'after-current',
               )}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="label-text">Reopen Tabs From Last Session</span>
+            <span class="label-hint"
+              >Restore open tabs, unsaved query text and splits when Rowmance starts. Restored tabs
+              connect only when you choose to.</span
+            >
+          </div>
+          <Checkbox
+            checked={settings.reopenTabsOnStartup}
+            onchange={(c) => update('reopenTabsOnStartup', c)}
           />
         </div>
 
