@@ -25,6 +25,7 @@
   import LockIcon from '$lib/components/icons/LockIcon.svelte';
   import ShieldIcon from '$lib/components/icons/ShieldIcon.svelte';
   import ClockIcon from '$lib/components/icons/ClockIcon.svelte';
+  import CheckIcon from '$lib/components/icons/CheckIcon.svelte';
   import EditIcon from '$lib/components/icons/EditIcon.svelte';
   import { isSystemDatabase, isSystemTable } from '$lib/utils/system-items';
   import { getAllSystemDatabases } from '$lib/stores/dialects.svelte';
@@ -1070,6 +1071,42 @@
     expandedConnections = new Set([...expandedConnections].filter((i) => !activeIds.includes(i)));
   }
 
+  /** Display name of one of a connection's accounts (null = the default account). */
+  function accountName(profile: ConnectionProfile, accountId: string | null): string {
+    if (accountId === null) return profile.defaultAccountName || profile.username || 'Default';
+    const account = profile.accounts.find((a) => a.id === accountId);
+    return account ? account.name || account.username : 'Default';
+  }
+
+  async function ctxSwitchAccount(accountId: string | null) {
+    if (!connCtx) return;
+    const profile = connCtx.profile;
+    connCtx = null;
+    if (accountId === profile.activeAccountId) return;
+    if (connectionStore.isTransactionActive(profile.id)) {
+      errorModal = {
+        title: 'Switch Account',
+        message: 'Commit or roll back the open transaction before switching account.',
+      };
+      return;
+    }
+    const wasConnected = isConnected(profile.id);
+    try {
+      await connectionStore.switchAccount(profile.id, accountId);
+      if (wasConnected) {
+        // A different login can see different databases — reload what's expanded.
+        schemaCache = new Map([...schemaCache].filter(([k]) => k !== profile.id));
+        expandedDatabases = new Set(
+          [...expandedDatabases].filter((k) => !k.startsWith(`${profile.id}/`)),
+        );
+        await loadDatabases(profile.id);
+      }
+      toast.addToast(`${profile.name}: now using ${accountName(profile, accountId)}`, 'success');
+    } catch (err) {
+      errorModal = { title: 'Switch Account Failed', message: errorMessage(err) };
+    }
+  }
+
   async function ctxConnDisconnect() {
     if (!connCtx) return;
     const id = connCtx.profile.id;
@@ -2037,6 +2074,15 @@
           title={profile.host}>{profile.name}</button
         >
 
+        <!-- Active account, when the connection has more than one -->
+        {#if profile.accounts.length > 0}
+          <span
+            class="conn-account"
+            title="Logged in as {accountName(profile, profile.activeAccountId)} — right-click to switch account"
+            >{accountName(profile, profile.activeAccountId)}</span
+          >
+        {/if}
+
         <!-- Clock icon if this connection wasn't saved — disappears on disconnect -->
         {#if profile.unsaved}
           <span
@@ -2678,6 +2724,22 @@
           }
         }}>Duplicate</CtxItem
       >
+      {#if connCtx.profile.accounts.length > 0}
+        {@const ctxProfile = connCtx.profile}
+        <CtxSubmenuItem label="Switch Account">
+          {#each [null, ...ctxProfile.accounts.map((a) => a.id)] as accountId (accountId ?? '')}
+            <CtxItem onclick={() => ctxSwitchAccount(accountId)}>
+              <span class="ctx-account-check"
+                >{#if ctxProfile.activeAccountId === accountId}<CheckIcon
+                    width={11}
+                    height={11}
+                    strokeWidth={2.5}
+                  />{/if}</span
+              >{accountName(ctxProfile, accountId)}
+            </CtxItem>
+          {/each}
+        </CtxSubmenuItem>
+      {/if}
       <CtxItem onclick={ctxConnToggleReadOnly}
         >{connCtx.profile.readOnly ? 'Disable Read Only' : 'Enable Read Only'}</CtxItem
       >
@@ -3477,6 +3539,22 @@
 
   .conn-name:hover {
     color: var(--color-accent);
+  }
+
+  .conn-account {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--color-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ctx-account-check {
+    display: inline-flex;
+    width: 16px;
+    flex-shrink: 0;
   }
 
   .conn-tag-chip {

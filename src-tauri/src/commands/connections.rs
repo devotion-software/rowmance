@@ -9,7 +9,7 @@ use crate::commands::tags::{fetch_tags_for_connection, Tag};
 use crate::connections::pool_manager::ConnectionManager;
 use crate::connections::ssh_tunnel::SshTunnelManager;
 use crate::connections::types::DialectInfo;
-use crate::db::models::{ConnectionGroupRow, ConnectionProfileRow};
+use crate::db::models::{ConnectionAccountRow, ConnectionGroupRow, ConnectionProfileRow};
 use crate::error::AppError;
 
 // ── IPC types returned to the frontend ───────────────────────────────────────
@@ -65,11 +65,92 @@ pub struct ConnectionProfile {
     #[serde(rename = "dialectInfo")]
     pub dialect_info: DialectInfo,
     pub tags: Vec<Tag>,
+    /// Label for the connection's own (default) account; `None` shows the username.
+    #[serde(rename = "defaultAccountName")]
+    pub default_account_name: Option<String>,
+    /// Extra login accounts that can be switched to, beyond the default one.
+    pub accounts: Vec<ConnectionAccount>,
+    /// The account used to connect; `None` means the default account.
+    #[serde(rename = "activeAccountId")]
+    pub active_account_id: Option<String>,
 }
 
-/// Builds a `ConnectionProfile` from a DB row, fetching its attached tags.
+/// An extra login account for a connection. Its password lives in the keychain.
+#[derive(Debug, Serialize, Clone)]
+pub struct ConnectionAccount {
+    pub id: String,
+    pub name: String,
+    pub username: String,
+}
+
+impl From<ConnectionAccountRow> for ConnectionAccount {
+    fn from(r: ConnectionAccountRow) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            username: r.username,
+        }
+    }
+}
+
+async fn fetch_account_rows(
+    pool: &SqlitePool,
+    connection_id: &str,
+) -> Result<Vec<ConnectionAccountRow>, AppError> {
+    sqlx::query_as::<_, ConnectionAccountRow>(
+        "SELECT * FROM connection_accounts WHERE connection_id = ? ORDER BY position, name",
+    )
+    .bind(connection_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| AppError::new("DB_ERROR", e.to_string()))
+}
+
+/// Keychain secret type for an extra account's password, stored under the
+/// owning connection: "{connection_id}:account:{account_id}:db_password".
+fn account_secret_type(account_id: &str) -> String {
+    format!("account:{account_id}:db_password")
+}
+
+/// The username and password to log in with.
+///
+/// `account_id` picks an extra account; `None` (or an id that no longer
+/// exists) means the connection's own default username and password.
+async fn resolve_credentials(
+    pool: &SqlitePool,
+    row: &ConnectionProfileRow,
+    account_id: Option<&str>,
+) -> Result<(String, String), AppError> {
+    if let Some(account_id) = account_id {
+        let account = sqlx::query_as::<_, ConnectionAccountRow>(
+            "SELECT * FROM connection_accounts WHERE id = ? AND connection_id = ?",
+        )
+        .bind(account_id)
+        .bind(&row.id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
+        if let Some(account) = account {
+            let password = retrieve_keychain_secret(&row.id, &account_secret_type(&account.id))?
+                .unwrap_or_default();
+            return Ok((account.username, password));
+        }
+    }
+    Ok((row.username.clone(), retrieve_keychain_password(&row.id)?))
+}
+
+/// Builds a `ConnectionProfile` from a DB row, fetching its attached tags and accounts.
 async fn to_profile(pool: &SqlitePool, r: ConnectionProfileRow) -> Result<ConnectionProfile, AppError> {
     let tags = fetch_tags_for_connection(pool, &r.id).await?;
+    let accounts: Vec<ConnectionAccount> = fetch_account_rows(pool, &r.id)
+        .await?
+        .into_iter()
+        .map(ConnectionAccount::from)
+        .collect();
+    // An active id whose account was removed falls back to the default account.
+    let active_account_id = r
+        .active_account_id
+        .filter(|aid| accounts.iter().any(|a| &a.id == aid));
     let dialect_info = DialectInfo::for_db_type(&r.db_type);
     Ok(ConnectionProfile {
         id: r.id,
@@ -100,6 +181,9 @@ async fn to_profile(pool: &SqlitePool, r: ConnectionProfileRow) -> Result<Connec
         updated_at: r.updated_at,
         dialect_info,
         tags,
+        default_account_name: r.default_account_name,
+        accounts,
+        active_account_id,
     })
 }
 
@@ -404,6 +488,15 @@ pub async fn connections_reorder(
 /// Delete a connection profile.
 #[tauri::command]
 pub async fn connections_delete(sqlite: State<'_, SqlitePool>, id: String) -> Result<(), AppError> {
+    // The account rows go with the profile (ON DELETE CASCADE); their keychain
+    // passwords don't, so remove those first.
+    for account in fetch_account_rows(sqlite.inner(), &id).await? {
+        let _ = crate::commands::keychain::keychain_delete(
+            id.clone(),
+            account_secret_type(&account.id),
+        )
+        .await;
+    }
     sqlx::query!("DELETE FROM connection_profiles WHERE id = ?", id)
         .execute(sqlite.inner())
         .await
@@ -421,6 +514,7 @@ pub async fn connections_test(
     connections: State<'_, Arc<ConnectionManager>>,
     id: String,
     password: Option<String>,
+    account_id: Option<String>,
 ) -> Result<ConnectionTestResult, AppError> {
     let row =
         sqlx::query_as::<_, ConnectionProfileRow>("SELECT * FROM connection_profiles WHERE id = ?")
@@ -435,11 +529,11 @@ pub async fn connections_test(
                 )
             })?;
 
-    // Use the provided password, fall back to keychain, then to empty string.
-    let password = match password.filter(|p| !p.is_empty()) {
-        Some(p) => p,
-        None => retrieve_keychain_password(&id)?,
-    };
+    // Test the given account (or the default one when `account_id` is None),
+    // using the provided password if any, else the one stored in the keychain.
+    let (username, stored_password) =
+        resolve_credentials(sqlite.inner(), &row, account_id.as_deref()).await?;
+    let password = password.filter(|p| !p.is_empty()).unwrap_or(stored_password);
 
     // Create a temporary SSH tunnel if needed, using a distinct key so we don't
     // interfere with an active connection tunnel for the same profile.
@@ -491,7 +585,7 @@ pub async fn connections_test(
             &connect_host,
             connect_port,
             &row.database,
-            &row.username,
+            &username,
             &password,
             row.ssl_enabled,
             row.ssl_ca_path.as_deref(),
@@ -618,7 +712,8 @@ pub async fn connections_connect(
                 )
             })?;
 
-    let password = retrieve_keychain_password(&id)?;
+    let (username, password) =
+        resolve_credentials(sqlite.inner(), &row, row.active_account_id.as_deref()).await?;
 
     let (connect_host, connect_port, new_tunnel) = if row.ssh_enabled {
         if let Some(port) = tunnels.local_port(&id) {
@@ -671,7 +766,7 @@ pub async fn connections_connect(
             &connect_host,
             connect_port,
             &row.database,
-            &row.username,
+            &username,
             &password,
             row.pool_max as u32,
             row.ssl_enabled,
@@ -887,6 +982,9 @@ pub async fn connections_connect_unsaved(
         updated_at: now,
         dialect_info,
         tags: Vec::new(),
+        default_account_name: None,
+        accounts: Vec::new(),
+        active_account_id: None,
     })
 }
 
@@ -1115,6 +1213,42 @@ pub async fn connections_duplicate(
         }
     }
 
+    // Copy the extra accounts (with fresh ids) and their keychain passwords,
+    // keeping the same account selected.
+    let mut new_active_account_id: Option<String> = None;
+    for account in fetch_account_rows(sqlite.inner(), &id).await? {
+        let new_account_id = Uuid::new_v4().to_string();
+        insert_account(
+            sqlite.inner(),
+            &new_account_id,
+            &new_id,
+            &account.name,
+            &account.username,
+            account.position,
+        )
+        .await?;
+        if let Some(secret) = retrieve_keychain_secret(&id, &account_secret_type(&account.id))
+            .ok()
+            .flatten()
+            .filter(|s| !s.is_empty())
+        {
+            let key = format!("{new_id}:{}", account_secret_type(&new_account_id));
+            let _ = crate::commands::keychain::keychain_write_secret("rowmance", &key, &secret);
+        }
+        if row.active_account_id.as_deref() == Some(account.id.as_str()) {
+            new_active_account_id = Some(new_account_id);
+        }
+    }
+    sqlx::query(
+        "UPDATE connection_profiles SET default_account_name = ?, active_account_id = ? WHERE id = ?",
+    )
+    .bind(&row.default_account_name)
+    .bind(&new_active_account_id)
+    .bind(&new_id)
+    .execute(sqlite.inner())
+    .await
+    .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
+
     let new_row =
         sqlx::query_as::<_, ConnectionProfileRow>("SELECT * FROM connection_profiles WHERE id = ?")
             .bind(&new_id)
@@ -1125,6 +1259,141 @@ pub async fn connections_duplicate(
     connections.register_name(&new_id, &new_row.name);
 
     to_profile(sqlite.inner(), new_row).await
+}
+
+// ── Accounts ──────────────────────────────────────────────────────────────────
+
+async fn insert_account(
+    pool: &SqlitePool,
+    id: &str,
+    connection_id: &str,
+    name: &str,
+    username: &str,
+    position: i64,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO connection_accounts (id, connection_id, name, username, position) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(connection_id)
+    .bind(name)
+    .bind(username)
+    .bind(position)
+    .execute(pool)
+    .await
+    .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
+    Ok(())
+}
+
+/// An extra account as sent by the connection form. The frontend generates
+/// the id for new accounts so it can store the password in the keychain.
+#[derive(Debug, Deserialize)]
+pub struct ConnectionAccountInput {
+    pub id: String,
+    pub name: String,
+    pub username: String,
+}
+
+/// Replace a connection's extra accounts (and the default account's label).
+///
+/// Accounts missing from `accounts` are deleted along with their keychain
+/// passwords. If the selected account was deleted, the connection goes back
+/// to the default account. Passwords themselves are stored separately by the
+/// frontend via `keychain_store`.
+#[tauri::command]
+pub async fn connections_set_accounts(
+    sqlite: State<'_, SqlitePool>,
+    id: String,
+    default_account_name: Option<String>,
+    accounts: Vec<ConnectionAccountInput>,
+) -> Result<ConnectionProfile, AppError> {
+    let pool = sqlite.inner();
+    let existing = fetch_account_rows(pool, &id).await?;
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
+    sqlx::query("DELETE FROM connection_accounts WHERE connection_id = ?")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
+    for (position, account) in accounts.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO connection_accounts (id, connection_id, name, username, position) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&account.id)
+        .bind(&id)
+        .bind(account.name.trim())
+        .bind(account.username.trim())
+        .bind(position as i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
+    }
+    let default_account_name = default_account_name
+        .map(|n| n.trim().to_owned())
+        .filter(|n| !n.is_empty());
+    sqlx::query(
+        "UPDATE connection_profiles SET default_account_name = ?, \
+         active_account_id = CASE WHEN active_account_id IN \
+           (SELECT id FROM connection_accounts WHERE connection_id = ?) \
+           THEN active_account_id ELSE NULL END \
+         WHERE id = ?",
+    )
+    .bind(&default_account_name)
+    .bind(&id)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
+
+    for old in existing
+        .iter()
+        .filter(|old| !accounts.iter().any(|a| a.id == old.id))
+    {
+        let _ = crate::commands::keychain::keychain_delete(id.clone(), account_secret_type(&old.id))
+            .await;
+    }
+
+    fetch_connection_profile(pool, &id).await
+}
+
+/// Choose which account a connection logs in with; `None` is the default
+/// account. Takes effect on the next connect — the frontend reconnects an
+/// open connection after calling this.
+#[tauri::command]
+pub async fn connections_set_active_account(
+    sqlite: State<'_, SqlitePool>,
+    id: String,
+    account_id: Option<String>,
+) -> Result<ConnectionProfile, AppError> {
+    let pool = sqlite.inner();
+    if let Some(account_id) = &account_id {
+        if !fetch_account_rows(pool, &id)
+            .await?
+            .iter()
+            .any(|a| &a.id == account_id)
+        {
+            return Err(AppError::new(
+                "ACCOUNT_NOT_FOUND",
+                format!("No account with id {account_id} on this connection"),
+            ));
+        }
+    }
+    sqlx::query("UPDATE connection_profiles SET active_account_id = ? WHERE id = ?")
+        .bind(&account_id)
+        .bind(&id)
+        .execute(pool)
+        .await
+        .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
+    fetch_connection_profile(pool, &id).await
 }
 
 // ── Import / Export types ─────────────────────────────────────────────────────
@@ -1180,6 +1449,24 @@ pub struct ConnectionExportEntry {
     /// Present only when exported with include_sensitive = true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub passwords: Option<ConnectionExportPasswords>,
+    #[serde(
+        rename = "defaultAccountName",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_account_name: Option<String>,
+    /// Extra login accounts. Absent in files from older versions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<ConnectionExportAccount>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConnectionExportAccount {
+    pub name: String,
+    pub username: String,
+    /// Present only when exported with include_sensitive = true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1216,6 +1503,22 @@ pub async fn connections_export(
         .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
 
         if let Some(row) = row {
+            let mut accounts = Vec::new();
+            for account in fetch_account_rows(sqlite.inner(), id).await? {
+                let password = if include_sensitive {
+                    retrieve_keychain_secret(id, &account_secret_type(&account.id))
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                accounts.push(ConnectionExportAccount {
+                    name: account.name,
+                    username: account.username,
+                    password,
+                });
+            }
+
             let passwords = if include_sensitive {
                 Some(ConnectionExportPasswords {
                     db_password: retrieve_keychain_secret(id, "db_password").ok().flatten(),
@@ -1251,6 +1554,8 @@ pub async fn connections_export(
                 ping_interval: row.ping_interval,
                 safe_mode: row.safe_mode,
                 passwords,
+                default_account_name: row.default_account_name,
+                accounts,
             });
         }
     }
@@ -1306,7 +1611,8 @@ pub async fn connections_get_db_url(
             .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?
             .ok_or_else(|| AppError::new("NOT_FOUND", format!("Connection {id} not found")))?;
 
-    let password = retrieve_keychain_password(&id)?;
+    let (username, password) =
+        resolve_credentials(sqlite.inner(), &row, row.active_account_id.as_deref()).await?;
 
     let dialect = DialectInfo::for_db_type(&row.db_type);
     if dialect.url_template.is_empty() {
@@ -1317,7 +1623,7 @@ pub async fn connections_get_db_url(
     }
     let url = dialect
         .url_template
-        .replace("{username}", &row.username)
+        .replace("{username}", &username)
         .replace("{password}", &password)
         .replace("{host}", &row.host)
         .replace("{port}", &row.port.to_string())
@@ -1423,6 +1729,31 @@ pub async fn connections_import(
             if let Some(pw) = passwords.ssh_key_passphrase.filter(|p| !p.is_empty()) {
                 let account = format!("{id}:ssh_key_passphrase");
                 let _ = crate::commands::keychain::keychain_write_secret("rowmance", &account, &pw);
+            }
+        }
+
+        if entry.default_account_name.is_some() {
+            sqlx::query("UPDATE connection_profiles SET default_account_name = ? WHERE id = ?")
+                .bind(&entry.default_account_name)
+                .bind(&id)
+                .execute(sqlite.inner())
+                .await
+                .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
+        }
+        for (position, account) in entry.accounts.into_iter().enumerate() {
+            let account_id = Uuid::new_v4().to_string();
+            insert_account(
+                sqlite.inner(),
+                &account_id,
+                &id,
+                &account.name,
+                &account.username,
+                position as i64,
+            )
+            .await?;
+            if let Some(pw) = account.password.filter(|p| !p.is_empty()) {
+                let key = format!("{id}:{}", account_secret_type(&account_id));
+                let _ = crate::commands::keychain::keychain_write_secret("rowmance", &key, &pw);
             }
         }
 

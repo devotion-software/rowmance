@@ -1,7 +1,12 @@
 /** Typed wrappers around the Tauri `keychain::*` commands. */
 import { invoke } from '@tauri-apps/api/core';
 
-export type KeychainSecretType = 'db_password' | 'ssh_password' | 'ssh_key_passphrase';
+export type KeychainSecretType =
+  | 'db_password'
+  | 'ssh_password'
+  | 'ssh_key_passphrase'
+  /** Password of one of a connection's extra accounts. */
+  | `account:${string}:db_password`;
 
 export async function keychainStore(
   connectionId: string,

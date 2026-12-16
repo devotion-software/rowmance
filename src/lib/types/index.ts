@@ -120,6 +120,14 @@ export interface DialectInfo {
 }
 
 /** A tag that can be attached to any number of connections. */
+/** An extra login account for a connection. Its password lives in the OS
+ * keychain under secret type `account:{id}:db_password`. */
+export interface ConnectionAccount {
+  id: string;
+  name: string;
+  username: string;
+}
+
 export interface Tag {
   id: string;
   name: string;
@@ -165,6 +173,12 @@ export interface ConnectionProfile {
   updatedAt: string;
   dialectInfo: DialectInfo;
   tags: Tag[];
+  /** Label for the connection's own (default) account; null shows the username. */
+  defaultAccountName: string | null;
+  /** Extra login accounts that can be switched to, beyond the default one. */
+  accounts: ConnectionAccount[];
+  /** The account used to connect; null means the default account. */
+  activeAccountId: string | null;
   /** True for a connection opened via "Don't save this connection" — never
    * persisted to SQLite; disappears from the list once disconnected. */
   unsaved?: boolean;

@@ -85,6 +85,9 @@ function makeProfile(overrides: Partial<ConnectionProfile> = {}): ConnectionProf
       fileExtensions: [],
     },
     tags: [],
+    defaultAccountName: null,
+    accounts: [],
+    activeAccountId: null,
     ...overrides,
   };
 }

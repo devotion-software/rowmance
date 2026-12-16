@@ -376,6 +376,8 @@ pub fn run() {
             commands::connections::connections_get_db_url,
             commands::connections::connections_copy_db_url_to_clipboard,
             commands::connections::connections_duplicate,
+            commands::connections::connections_set_accounts,
+            commands::connections::connections_set_active_account,
             commands::clipboard::clipboard_read_text,
             commands::connections::connections_list_dialects,
             commands::tags::tags_list,

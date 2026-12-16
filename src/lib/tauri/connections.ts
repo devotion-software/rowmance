@@ -1,6 +1,7 @@
 /** Typed wrappers around the Tauri `connections::*` commands. */
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  ConnectionAccount,
   ConnectionProfile,
   ConnectionProfileInput,
   ConnectionGroup,
@@ -43,8 +44,14 @@ export async function reorderConnections(updates: ConnectionReorderItem[]): Prom
   return invoke<void>('connections_reorder', { updates });
 }
 
-export async function testConnection(id: string, password?: string): Promise<ConnectionTestResult> {
-  return invoke<ConnectionTestResult>('connections_test', { id, password });
+/** Test a saved connection. `accountId` picks an extra account to test;
+ * omit it for the default account. */
+export async function testConnection(
+  id: string,
+  password?: string,
+  accountId?: string,
+): Promise<ConnectionTestResult> {
+  return invoke<ConnectionTestResult>('connections_test', { id, password, accountId });
 }
 
 export async function testConnectionUnsaved(
@@ -143,6 +150,27 @@ export async function duplicateConnection(id: string): Promise<ConnectionProfile
 
 export async function listDialects(): Promise<DialectEntry[]> {
   return invoke<DialectEntry[]>('connections_list_dialects');
+}
+
+/** Replace a connection's extra accounts and the default account's label. */
+export async function setConnectionAccounts(
+  id: string,
+  defaultAccountName: string | null,
+  accounts: ConnectionAccount[],
+): Promise<ConnectionProfile> {
+  return invoke<ConnectionProfile>('connections_set_accounts', {
+    id,
+    defaultAccountName,
+    accounts,
+  });
+}
+
+/** Choose which account a connection logs in with (null = default account). */
+export async function setActiveAccount(
+  id: string,
+  accountId: string | null,
+): Promise<ConnectionProfile> {
+  return invoke<ConnectionProfile>('connections_set_active_account', { id, accountId });
 }
 
 export async function setConnectionTags(id: string, tagIds: string[]): Promise<ConnectionProfile> {

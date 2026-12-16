@@ -1235,7 +1235,13 @@
     <div class="card-detail">
       <span class="card-host" title={hostDisplay(profile)}>{hostDisplay(profile)}</span>
       {#if profile.dialectInfo.usesSchema && profile.username}
-        <span class="card-user">{profile.username}</span>
+        {@const activeAccount = profile.accounts.find((a) => a.id === profile.activeAccountId)}
+        <span
+          class="card-user"
+          title={profile.accounts.length > 0
+            ? `${profile.accounts.length + 1} accounts — right-click the connection in the sidebar to switch`
+            : undefined}>{activeAccount?.username ?? profile.username}</span
+        >
       {/if}
     </div>
 

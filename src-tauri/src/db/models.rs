@@ -32,6 +32,18 @@ pub struct ConnectionProfileRow {
     pub position: i64,
     pub created_at: String,
     pub updated_at: String,
+    pub default_account_name: Option<String>,
+    pub active_account_id: Option<String>,
+}
+
+/// An extra login account for a connection (see 0028_add_connection_accounts.sql).
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct ConnectionAccountRow {
+    pub id: String,
+    pub connection_id: String,
+    pub name: String,
+    pub username: String,
+    pub position: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]

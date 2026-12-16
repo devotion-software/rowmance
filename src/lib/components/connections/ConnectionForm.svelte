@@ -41,7 +41,7 @@
   const tagsStore = useTags();
   const panelStore = usePanels();
 
-  type Tab = 'basic' | 'ssh' | 'ssl' | 'advanced';
+  type Tab = 'basic' | 'accounts' | 'ssh' | 'ssl' | 'advanced';
   let activeTab = $state<Tab>('basic');
 
   // ── Basic fields ──────────────────────────────────────────────────────────────
@@ -76,6 +76,137 @@
   }
   function handleSafeModeChange(checked: boolean): void {
     if (checked) readOnly = false;
+  }
+
+  // ── Accounts ──────────────────────────────────────────────────────────────────
+  // The Basic tab's username/password is the default account; these are extra
+  // accounts on the same server (e.g. an admin login). Their passwords aren't
+  // read from the keychain up front — a blank, untouched field keeps the stored one.
+
+  interface AccountDraft {
+    id: string;
+    name: string;
+    username: string;
+    password: string;
+    passwordDirty: boolean;
+    isNew: boolean;
+    showPassword: boolean;
+  }
+
+  let defaultAccountName = $state(untrack(() => profile?.defaultAccountName ?? ''));
+  let accounts = $state<AccountDraft[]>(
+    untrack(() =>
+      (profile?.accounts ?? []).map((a) => ({
+        id: a.id,
+        name: a.name,
+        username: a.username,
+        password: '',
+        passwordDirty: false,
+        isNew: false,
+        showPassword: false,
+      })),
+    ),
+  );
+  /** Account to connect with; '' is the default account. */
+  let activeAccountId = $state(untrack(() => profile?.activeAccountId ?? ''));
+  let accountTestingId = $state<string | null>(null);
+  let accountTestResults = $state<
+    Record<string, { success: boolean; message: string; latencyMs: number | null }>
+  >({});
+
+  function addAccount() {
+    accounts = [
+      ...accounts,
+      {
+        id: crypto.randomUUID(),
+        name: '',
+        username: '',
+        password: '',
+        passwordDirty: false,
+        isNew: true,
+        showPassword: false,
+      },
+    ];
+  }
+
+  function removeAccount(id: string) {
+    accounts = accounts.filter((a) => a.id !== id);
+    if (activeAccountId === id) activeAccountId = '';
+  }
+
+  function accountLabel(name: string, user: string): string {
+    return name.trim() || user.trim() || 'Unnamed account';
+  }
+
+  const activeAccountOptions = $derived([
+    { value: '', label: `${accountLabel(defaultAccountName, username) || 'Default'} (default)` },
+    ...accounts.map((a) => ({ value: a.id, label: accountLabel(a.name, a.username) })),
+  ]);
+
+  async function handleTestAccount(account: AccountDraft) {
+    accountTestingId = account.id;
+    accountTestResults = Object.fromEntries(
+      Object.entries(accountTestResults).filter(([k]) => k !== account.id),
+    );
+    try {
+      let result;
+      if (isEditing && !account.isNew && !account.passwordDirty) {
+        // Password untouched — test with the one stored in the keychain.
+        result = await connectionsApi.testConnection(profile!.id, undefined, account.id);
+      } else {
+        result = await connectionsApi.testConnectionUnsaved(
+          { ...buildInput(), username: account.username.trim() },
+          account.password || undefined,
+          sshPassword || undefined,
+        );
+      }
+      accountTestResults = { ...accountTestResults, [account.id]: result };
+    } catch (err) {
+      accountTestResults = {
+        ...accountTestResults,
+        [account.id]: { success: false, message: errorMessage(err), latencyMs: null },
+      };
+    } finally {
+      accountTestingId = null;
+    }
+  }
+
+  async function saveAccounts(id: string) {
+    if (isFileBased) return;
+    const unchanged =
+      isEditing &&
+      (profile!.defaultAccountName ?? '') === defaultAccountName.trim() &&
+      profile!.accounts.length === accounts.length &&
+      profile!.accounts.every(
+        (a, i) =>
+          a.id === accounts[i].id &&
+          a.name === accountLabel(accounts[i].name, accounts[i].username) &&
+          a.username === accounts[i].username.trim(),
+      );
+    if (!unchanged) {
+      await connectionStore.setAccounts(
+        id,
+        defaultAccountName.trim() || null,
+        accounts.map((a) => ({
+          id: a.id,
+          name: accountLabel(a.name, a.username),
+          username: a.username.trim(),
+        })),
+      );
+    }
+    for (const a of accounts) {
+      const key = `account:${a.id}:db_password` as const;
+      if (a.password && (a.isNew || a.passwordDirty)) {
+        await keychainApi.keychainStore(id, key, a.password);
+      } else if (a.passwordDirty && !a.password) {
+        await keychainApi.keychainDelete(id, key);
+      }
+    }
+    const newActive = activeAccountId || null;
+    if (newActive !== (profile?.activeAccountId ?? null)) {
+      // Reconnects the connection if it's open, so the new account takes effect.
+      await connectionStore.switchAccount(id, newActive);
+    }
   }
 
   // ── SSH fields ────────────────────────────────────────────────────────────────
@@ -282,6 +413,7 @@
 
       await saveSecrets(savedId);
       await connectionStore.setTags(savedId, tagIds);
+      await saveAccounts(savedId);
       onclose();
     } catch (err) {
       saveError = errorMessage(err);
@@ -340,22 +472,26 @@
         ? filePath.trim() !== ''
         : host.trim() !== '' &&
           username.trim() !== '' &&
-          (!requiresDatabase || database.trim() !== '')),
+          (!requiresDatabase || database.trim() !== '') &&
+          accounts.every((a) => a.username.trim() !== '')),
   );
 
   const allTabs: { id: Tab; label: string }[] = [
     { id: 'basic', label: 'Basic' },
+    { id: 'accounts', label: 'Accounts' },
     { id: 'ssh', label: 'SSH' },
     { id: 'ssl', label: 'SSL' },
     { id: 'advanced', label: 'Advanced' },
   ];
 
   const tabs = $derived(
-    isFileBased ? allTabs.filter((t) => t.id !== 'ssh' && t.id !== 'ssl') : allTabs,
+    isFileBased
+      ? allTabs.filter((t) => t.id !== 'accounts' && t.id !== 'ssh' && t.id !== 'ssl')
+      : allTabs,
   );
 
   $effect(() => {
-    if (isFileBased && (activeTab === 'ssh' || activeTab === 'ssl')) {
+    if (isFileBased && (activeTab === 'accounts' || activeTab === 'ssh' || activeTab === 'ssl')) {
       activeTab = 'basic';
     }
   });
@@ -653,6 +789,151 @@
             database.
           </p>
         </div>
+
+        <!-- Accounts tab -->
+      {:else if activeTab === 'accounts'}
+        <p class="tab-hint tab-hint--tight">
+          Save several logins for this server — e.g. an everyday account and an admin account —
+          and switch between them from the connection's right-click menu.
+        </p>
+
+        <div class="account-card">
+          <div class="account-card-header">
+            <span class="account-card-title">Default account</span>
+            <span class="account-card-sub">{username.trim() || 'No username'} · set on the Basic tab</span>
+          </div>
+          <div class="field">
+            <label for="default-account-name" class="label">Name</label>
+            <input
+              id="default-account-name"
+              class="input"
+              type="text"
+              bind:value={defaultAccountName}
+              placeholder={username.trim() || 'Default'}
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+            />
+          </div>
+        </div>
+
+        {#each accounts as account (account.id)}
+          {@const result = accountTestResults[account.id]}
+          <div class="account-card">
+            <div class="field-row">
+              <div class="field field--grow">
+                <label for="account-name-{account.id}" class="label">Name</label>
+                <input
+                  id="account-name-{account.id}"
+                  class="input"
+                  type="text"
+                  bind:value={account.name}
+                  placeholder={account.username.trim() || 'Admin'}
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                />
+              </div>
+              <div class="field field--grow">
+                <label for="account-username-{account.id}" class="label">Username</label>
+                <input
+                  id="account-username-{account.id}"
+                  class="input"
+                  type="text"
+                  bind:value={account.username}
+                  placeholder="admin"
+                  required
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                />
+              </div>
+            </div>
+            <div class="field">
+              <label for="account-password-{account.id}" class="label">Password</label>
+              <div class="password-row">
+                <input
+                  id="account-password-{account.id}"
+                  class="input"
+                  type={account.showPassword ? 'text' : 'password'}
+                  bind:value={account.password}
+                  oninput={() => (account.passwordDirty = true)}
+                  placeholder={account.isNew ? '' : '••••••••'}
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                />
+                <button
+                  type="button"
+                  class="btn btn--ghost btn--sm btn--icon"
+                  aria-label={account.showPassword ? 'Hide password' : 'Show password'}
+                  onclick={() => (account.showPassword = !account.showPassword)}
+                  >{#if account.showPassword}<EyeOffIcon width={14} height={14} />{:else}<EyeIcon
+                      width={14}
+                      height={14}
+                    />{/if}</button
+                >
+                <button
+                  type="button"
+                  class="btn btn--ghost btn--sm"
+                  onclick={() => handleTestAccount(account)}
+                  disabled={accountTestingId !== null || !isValid}
+                  >{accountTestingId === account.id ? 'Testing…' : 'Test'}</button
+                >
+                <button
+                  type="button"
+                  class="btn btn--ghost btn--sm"
+                  onclick={() => removeAccount(account.id)}>Remove</button
+                >
+              </div>
+            </div>
+            {#if result}
+              <div
+                class="test-result"
+                class:test-result--success={result.success}
+                class:test-result--fail={!result.success}
+              >
+                {#if result.success}<CheckIcon
+                    width={13}
+                    height={13}
+                    strokeWidth={2.5}
+                  />{:else}<CloseIcon width={13} height={13} strokeWidth={2.5} />{/if}
+                {result.message}
+                {#if result.latencyMs !== null}
+                  <span class="latency">{result.latencyMs}ms</span>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/each}
+
+        <div>
+          <button type="button" class="btn btn--ghost btn--sm" onclick={addAccount}
+            >Add account</button
+          >
+        </div>
+
+        {#if accounts.length > 0}
+          <div class="field">
+            <label for="active-account" class="label">Connect with</label>
+            <Select
+              id="active-account"
+              bind:value={activeAccountId}
+              options={activeAccountOptions}
+              size="md"
+            />
+          </div>
+        {/if}
+
+        {#if !isEditing && dontSave}
+          <p class="tab-hint tab-hint--tight">
+            Extra accounts are only kept for saved connections.
+          </p>
+        {/if}
 
         <!-- SSH tab -->
       {:else if activeTab === 'ssh'}
@@ -1211,6 +1492,33 @@
 
   .tab-hint--tight {
     padding-top: 0;
+  }
+
+  .account-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-3);
+    padding: var(--spacing-3);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-bg-secondary);
+  }
+
+  .account-card-header {
+    display: flex;
+    align-items: baseline;
+    gap: var(--spacing-2);
+  }
+
+  .account-card-title {
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-text-primary);
+  }
+
+  .account-card-sub {
+    font-size: var(--font-size-sm);
+    color: var(--color-text-muted);
   }
 
   .test-result {

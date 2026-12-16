@@ -4,7 +4,12 @@
  * are currently active (i.e. have an open pool in the Rust backend).
  */
 import { untrack } from 'svelte';
-import type { ConnectionProfile, ConnectionGroup, ConnectionProfileInput } from '$lib/types';
+import type {
+  ConnectionAccount,
+  ConnectionProfile,
+  ConnectionGroup,
+  ConnectionProfileInput,
+} from '$lib/types';
 import * as api from '$lib/tauri/connections';
 import { errorMessage } from '$lib/utils/errors';
 
@@ -150,6 +155,31 @@ export function useConnections() {
       });
       profiles = profiles.map((p) => (p.id === id ? updated : p));
       if (wasActive && newReadOnly !== profile.readOnly) {
+        await this.disconnect(id);
+        await this.connect(id);
+      }
+    },
+
+    /** Replace a connection's extra accounts and the default account's label. */
+    async setAccounts(
+      id: string,
+      defaultAccountName: string | null,
+      accounts: ConnectionAccount[],
+    ): Promise<ConnectionProfile> {
+      const updated = await api.setConnectionAccounts(id, defaultAccountName, accounts);
+      profiles = profiles.map((p) => (p.id === id ? updated : p));
+      return updated;
+    },
+
+    /**
+     * Switch the account a connection logs in with (null = default account).
+     * An open connection is reconnected so the new account takes effect.
+     */
+    async switchAccount(id: string, accountId: string | null): Promise<void> {
+      const wasActive = activeIds.has(id);
+      const updated = await api.setActiveAccount(id, accountId);
+      profiles = profiles.map((p) => (p.id === id ? updated : p));
+      if (wasActive) {
         await this.disconnect(id);
         await this.connect(id);
       }
