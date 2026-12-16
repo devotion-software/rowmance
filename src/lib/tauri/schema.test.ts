@@ -6,6 +6,7 @@ import {
   listColumns,
   listIndexes,
   listForeignKeys,
+  listCheckConstraints,
   getDdl,
 } from './schema';
 
@@ -72,6 +73,21 @@ describe('listForeignKeys', () => {
       instanceDb: null,
       table: 'orders',
     });
+  });
+});
+
+describe('listCheckConstraints', () => {
+  it('invokes schema_list_check_constraints with connectionId, database, and table', async () => {
+    const checks = [{ name: null, columnName: 'qty', expression: 'qty > 0' }];
+    mockInvoke.mockResolvedValue(checks);
+    const result = await listCheckConstraints('conn-1', 'main', 'orders');
+    expect(mockInvoke).toHaveBeenCalledWith('schema_list_check_constraints', {
+      connectionId: 'conn-1',
+      database: 'main',
+      instanceDb: null,
+      table: 'orders',
+    });
+    expect(result).toEqual(checks);
   });
 });
 

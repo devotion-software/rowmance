@@ -9,6 +9,7 @@
     ColumnInfo,
     IndexInfo,
     ForeignKeyInfo,
+    CheckConstraintInfo,
     ColumnRef,
     VirtualRelation,
     PolymorphicVirtualRelation,
@@ -98,6 +99,8 @@
   let columns = $state<ColumnInfo[]>([]);
   let indexes = $state<IndexInfo[]>([]);
   let foreignKeys = $state<ForeignKeyInfo[]>([]);
+  /** Null when the engine doesn't report CHECK constraints (the section is hidden). */
+  let checkConstraints = $state<CheckConstraintInfo[] | null>(null);
 
   const uniqueColumns = $derived(
     new Set(
@@ -112,11 +115,15 @@
       schemaApi.listColumns(connectionId, database, table, instanceDb),
       schemaApi.listIndexes(connectionId, database, table, instanceDb),
       schemaApi.listForeignKeys(connectionId, database, table, instanceDb),
+      schemaApi
+        .listCheckConstraints(connectionId, database, table, instanceDb)
+        .catch((): CheckConstraintInfo[] | null => null),
     ])
-      .then(([cols, idxs, fks]) => {
+      .then(([cols, idxs, fks, checks]) => {
         columns = cols;
         indexes = idxs;
         foreignKeys = fks;
+        checkConstraints = checks ?? null;
         isLoading = false;
       })
       .catch((err) => {
@@ -881,6 +888,47 @@
               {#if editMode && schemaless}
                 <div class="sqlite-note">
                   This engine does not support adding foreign key constraints to existing tables.
+                </div>
+              {/if}
+            </div>
+          </section>
+        {/if}
+
+        <!-- Check constraints ──────────────────────────────────────────── -->
+        {#if checkConstraints && (checkConstraints.length > 0 || editMode)}
+          <section class="section">
+            <div class="section-header">
+              <span>Check Constraints ({checkConstraints.length})</span>
+            </div>
+            <div class="index-list">
+              {#each checkConstraints as chk, i (i)}
+                <div class="index-row">
+                  <div class="index-main">
+                    {#if chk.name}
+                      <span class="index-name mono">{chk.name}</span>
+                    {:else}
+                      <span class="index-name check-unnamed">unnamed</span>
+                    {/if}
+                    <span class="check-expr mono"><SqlHighlight sql={chk.expression} /></span>
+                  </div>
+                  <div class="index-meta">
+                    {#if chk.columnName}
+                      <span class="check-col mono" title="Column-level constraint"
+                        >{chk.columnName}</span
+                      >
+                    {:else}
+                      <span class="index-type" title="Table-level constraint">table</span>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+              {#if checkConstraints.length === 0}
+                <div class="empty-hint">No check constraints defined.</div>
+              {/if}
+              {#if editMode}
+                <div class="empty-hint">
+                  {dialect?.displayName ?? 'This engine'} can't add or drop CHECK constraints on an existing
+                  table. Recreate the table to change them.
                 </div>
               {/if}
             </div>
@@ -1943,6 +1991,23 @@
     border: 1px solid var(--color-border);
     letter-spacing: 0.03em;
     text-transform: uppercase;
+  }
+
+  .check-unnamed {
+    color: var(--color-text-muted);
+    font-style: italic;
+    font-weight: var(--font-weight-normal);
+  }
+
+  .check-expr {
+    font-size: 10px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .check-col {
+    font-size: 10px;
+    color: var(--color-text-muted);
   }
 
   /* ── Foreign Keys ──────────────────────────────────────────────────────── */

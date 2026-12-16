@@ -255,6 +255,17 @@ pub struct ForeignKeyInfo {
     pub on_update: String,
 }
 
+#[derive(Debug, Serialize, PartialEq)]
+pub struct CheckConstraintInfo {
+    /// `None` when the constraint was declared without a `CONSTRAINT name` clause.
+    pub name: Option<String>,
+    /// The column a column-level CHECK is attached to; `None` for table-level CHECKs.
+    #[serde(rename = "columnName")]
+    pub column_name: Option<String>,
+    /// The boolean expression inside `CHECK (...)`, without the outer parentheses.
+    pub expression: String,
+}
+
 /// Column metadata included in every query result set.
 #[derive(Debug, Serialize, Clone)]
 pub struct ColumnMeta {

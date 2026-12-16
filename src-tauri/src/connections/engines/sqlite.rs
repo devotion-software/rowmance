@@ -12,8 +12,9 @@ use sqlx::TypeInfo;
 
 use crate::connections::engine::{DatabaseEngine, EngineTransaction};
 use crate::connections::types::{
-    BulkColumnRow, ColumnInfo, ColumnMeta, EngineQueryResult, ErdColumn, ErdGraph, ErdRelation,
-    ErdTable, ExplainResult, ForeignKeyInfo, IndexInfo, RowChange, RowDelete, TableInfo,
+    BulkColumnRow, CheckConstraintInfo, ColumnInfo, ColumnMeta, EngineQueryResult, ErdColumn,
+    ErdGraph, ErdRelation, ErdTable, ExplainResult, ForeignKeyInfo, IndexInfo, RowChange,
+    RowDelete, TableInfo,
 };
 use crate::error::RowmanceError;
 
@@ -105,6 +106,17 @@ impl DatabaseEngine for SqliteEngine {
         _instance_db: Option<&str>,
     ) -> Result<Vec<ForeignKeyInfo>, RowmanceError> {
         crate::connections::sqlite::list_foreign_keys(&self.pool, database, table).await
+    }
+
+    async fn list_check_constraints(
+        &self,
+        _database: &str,
+        table: &str,
+        _instance_db: Option<&str>,
+    ) -> Result<Option<Vec<CheckConstraintInfo>>, RowmanceError> {
+        crate::connections::sqlite::list_check_constraints(&self.pool, table)
+            .await
+            .map(Some)
     }
 
     async fn count_table(

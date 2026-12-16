@@ -1,6 +1,13 @@
 /** Typed wrappers around the Tauri `schema::*` commands. */
 import { invoke } from '@tauri-apps/api/core';
-import type { TableInfo, ColumnInfo, BulkColumnInfo, IndexInfo, ForeignKeyInfo } from '$lib/types';
+import type {
+  TableInfo,
+  ColumnInfo,
+  BulkColumnInfo,
+  IndexInfo,
+  ForeignKeyInfo,
+  CheckConstraintInfo,
+} from '$lib/types';
 
 export async function listDatabases(connectionId: string): Promise<string[]> {
   return invoke<string[]>('schema_list_databases', { connectionId });
@@ -69,6 +76,21 @@ export async function listForeignKeys(
   instanceDb?: string | null,
 ): Promise<ForeignKeyInfo[]> {
   return invoke<ForeignKeyInfo[]>('schema_list_foreign_keys', {
+    connectionId,
+    database,
+    table,
+    instanceDb: instanceDb ?? null,
+  });
+}
+
+/** Resolves to null when the engine does not report CHECK constraints. */
+export async function listCheckConstraints(
+  connectionId: string,
+  database: string,
+  table: string,
+  instanceDb?: string | null,
+): Promise<CheckConstraintInfo[] | null> {
+  return invoke<CheckConstraintInfo[] | null>('schema_list_check_constraints', {
     connectionId,
     database,
     table,

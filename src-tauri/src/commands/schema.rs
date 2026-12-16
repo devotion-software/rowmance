@@ -4,7 +4,9 @@ use std::sync::Arc;
 use tauri::{Emitter, State};
 
 use crate::connections::pool_manager::ConnectionManager;
-use crate::connections::types::{BulkColumnRow, ColumnInfo, ForeignKeyInfo, IndexInfo, TableInfo};
+use crate::connections::types::{
+    BulkColumnRow, CheckConstraintInfo, ColumnInfo, ForeignKeyInfo, IndexInfo, TableInfo,
+};
 use crate::error::AppError;
 
 #[derive(Clone, Serialize)]
@@ -166,6 +168,24 @@ pub async fn schema_list_foreign_keys(
         .map_err(AppError::from)?;
     engine
         .list_foreign_keys(&database, &table, instance_db.as_deref())
+        .await
+        .map_err(AppError::from)
+}
+
+/// List CHECK constraints for a given table. `None` when the engine doesn't report them.
+#[tauri::command]
+pub async fn schema_list_check_constraints(
+    connections: State<'_, Arc<ConnectionManager>>,
+    connection_id: String,
+    database: String,
+    table: String,
+    instance_db: Option<String>,
+) -> Result<Option<Vec<CheckConstraintInfo>>, AppError> {
+    let engine = connections
+        .get_engine(&connection_id)
+        .map_err(AppError::from)?;
+    engine
+        .list_check_constraints(&database, &table, instance_db.as_deref())
         .await
         .map_err(AppError::from)
 }

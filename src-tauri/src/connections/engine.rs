@@ -7,10 +7,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::connections::types::{
-    BulkColumnRow, CapabilityStatus, ColumnInfo, DbUser, EngineQueryResult, ErdGraph,
-    ExplainResult, ForeignKeyInfo, IndexInfo, LockInfo, ProcessInfo, RowChange, RowDelete,
-    ScheduledJob, ServerAdminCapabilityFlags, ServerStatus, ServerVariable, TableInfo, VacuumInfo,
-    VarScope,
+    BulkColumnRow, CapabilityStatus, CheckConstraintInfo, ColumnInfo, DbUser, EngineQueryResult,
+    ErdGraph, ExplainResult, ForeignKeyInfo, IndexInfo, LockInfo, ProcessInfo, RowChange,
+    RowDelete, ScheduledJob, ServerAdminCapabilityFlags, ServerStatus, ServerVariable, TableInfo,
+    VacuumInfo, VarScope,
 };
 use crate::error::RowmanceError;
 
@@ -75,6 +75,16 @@ pub trait DatabaseEngine: Send + Sync {
         table: &str,
         instance_db: Option<&str>,
     ) -> Result<Vec<ForeignKeyInfo>, RowmanceError>;
+    /// List the CHECK constraints declared on a table. `Ok(None)` means this engine
+    /// does not report CHECK constraints, so the UI hides the section entirely.
+    async fn list_check_constraints(
+        &self,
+        _database: &str,
+        _table: &str,
+        _instance_db: Option<&str>,
+    ) -> Result<Option<Vec<CheckConstraintInfo>>, RowmanceError> {
+        Ok(None)
+    }
     async fn count_table(
         &self,
         database: &str,

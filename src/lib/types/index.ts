@@ -297,6 +297,15 @@ export interface ForeignKeyInfo {
   onUpdate: string;
 }
 
+export interface CheckConstraintInfo {
+  /** Null when declared without a `CONSTRAINT name` clause. */
+  name: string | null;
+  /** Set for column-level CHECKs; null for table-level ones. */
+  columnName: string | null;
+  /** The expression inside `CHECK (...)`, without the outer parentheses. */
+  expression: string;
+}
+
 /** Full schema for a single database. */
 export interface DatabaseSchema {
   database: string;
