@@ -66,6 +66,11 @@ objc2-app-kit = { version = "0.3", features = [
 ], default-features = false }
 objc2-foundation = { version = "0.3", features = ["std"], default-features = false }
 
+# Routes a second launch (e.g. opening a file from the shell) to the running
+# app. macOS does this itself and delivers the file via RunEvent::Opened.
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "2"
+
 [dev-dependencies]
 testcontainers = "0.23"
 testcontainers-modules = { version = "0.11", features = ["mysql", "postgres"] }

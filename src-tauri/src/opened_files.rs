@@ -5,7 +5,7 @@
 //! `file:opened` listener, so paths are queued here until the frontend calls
 //! `app_take_opened_files`. From then on they're emitted straight away.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -71,11 +71,42 @@ pub fn paths_from_urls(urls: &[url::Url]) -> Vec<String> {
 
 /// Openable file paths among the process arguments (skipping the executable).
 /// Windows and Linux pass the file this way when it's opened from the shell.
-pub fn paths_from_args<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
+/// Relative paths are resolved against `cwd`, the directory the process was
+/// launched from (which for a second launch isn't this process's own).
+pub fn paths_from_args<I: IntoIterator<Item = String>>(args: I, cwd: Option<&Path>) -> Vec<String> {
     args.into_iter()
         .skip(1)
-        .filter(|a| !a.starts_with('-') && is_openable(a) && Path::new(a).is_file())
+        .filter(|a| !a.starts_with('-') && is_openable(a))
+        .filter_map(|a| {
+            let path = match cwd {
+                Some(cwd) if Path::new(&a).is_relative() => cwd.join(&a),
+                _ => PathBuf::from(a),
+            };
+            if !path.is_file() {
+                return None;
+            }
+            path.into_os_string().into_string().ok()
+        })
         .collect()
+}
+
+/// Called when Rowmance is launched again while already running, with the
+/// second launch's arguments and working directory: open its files here (the
+/// single-instance plugin then exits it), or just bring Rowmance to the front.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub fn open_from_second_instance(app: &AppHandle, argv: Vec<String>, cwd: String) {
+    let cwd = (!cwd.is_empty()).then(|| PathBuf::from(cwd));
+    let paths = paths_from_args(argv, cwd.as_deref());
+    if !paths.is_empty() {
+        open_paths(app, paths);
+        return;
+    }
+    let windows = app.webview_windows();
+    if let Some(window) = windows.get("main").or_else(|| windows.values().next()) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
 }
 
 /// Hand `paths` to the frontend now, or queue them until it's ready.
@@ -198,7 +229,45 @@ mod tests {
             dir.join("missing.sql").to_str().unwrap().to_owned(),
             dir.join("a.txt").to_str().unwrap().to_owned(),
         ];
-        assert_eq!(paths_from_args(args), vec![db]);
+        assert_eq!(paths_from_args(args, None), vec![db]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn paths_from_args_resolves_relative_paths_against_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let rel_db = dir.path().join("sub").join("b.db");
+        let abs_sql = dir.path().join("a.sql");
+        std::fs::write(&rel_db, b"").unwrap();
+        std::fs::write(&abs_sql, b"").unwrap();
+        let abs_sql = abs_sql.to_str().unwrap().to_owned();
+
+        let args = vec![
+            "rowmance".into(),
+            Path::new("sub").join("b.db").to_str().unwrap().to_owned(),
+            abs_sql.clone(),
+            "missing.sql".into(),
+            "--x.sql".into(),
+        ];
+        assert_eq!(
+            paths_from_args(args, Some(dir.path())),
+            vec![rel_db.to_str().unwrap().to_owned(), abs_sql]
+        );
+    }
+
+    #[test]
+    fn paths_from_args_without_cwd_ignores_relative_paths_elsewhere() {
+        // A relative name that only exists under another directory isn't found
+        // without that directory as `cwd`.
+        let dir = tempfile::tempdir().unwrap();
+        let name = format!("rowmance-rel-{}.sql", std::process::id());
+        std::fs::write(dir.path().join(&name), b"").unwrap();
+        let args = vec!["rowmance".to_owned(), name.clone()];
+        assert!(paths_from_args(args.clone(), None).is_empty());
+        assert_eq!(
+            paths_from_args(args, Some(dir.path())),
+            vec![dir.path().join(&name).to_str().unwrap().to_owned()]
+        );
     }
 }

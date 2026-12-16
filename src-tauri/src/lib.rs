@@ -25,7 +25,14 @@ pub fn run() {
     // Before any webview exists, so its storage is already in place.
     bundle_id_migration::migrate_webkit_storage();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Must be registered first, so a second launch exits before other plugins
+    // set anything up. macOS routes opens to the running app by itself.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(
+        opened_files::open_from_second_instance,
+    ));
+    builder
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
@@ -358,7 +365,8 @@ pub fn run() {
             commands::window::install_titlebar_swizzle();
 
             // Windows and Linux pass a file opened from the shell as an argument.
-            let args = opened_files::paths_from_args(std::env::args());
+            let cwd = std::env::current_dir().ok();
+            let args = opened_files::paths_from_args(std::env::args(), cwd.as_deref());
             opened_files::open_paths(app.handle(), args);
 
             Ok(())
