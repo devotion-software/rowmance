@@ -36,7 +36,7 @@ build:
 	TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$$(cat ~/.tauri/rowmance.password) \
 	APPLE_TEAM_ID=$$(cat ~/.tauri/rowmance.team_id) \
 	APPLE_SIGNING_IDENTITY=$$(cat ~/.tauri/rowmance.signing_identity) \
-	KEYCHAIN_ACCESS_GROUP=$$(cat ~/.tauri/rowmance.team_id).com.jherbert.rowmance \
+	KEYCHAIN_ACCESS_GROUP=$$(cat ~/.tauri/rowmance.team_id).software.devotion.rowmance \
 	bunx tauri build
 
 # ── Frontend ──────────────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 // Prevents additional console window on Windows in release.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bundle_id_migration;
 mod commands;
 mod connections;
 mod db;
@@ -18,6 +19,9 @@ use transactions::TransactionManager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before any webview exists, so its storage is already in place.
+    bundle_id_migration::migrate_webkit_storage();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())

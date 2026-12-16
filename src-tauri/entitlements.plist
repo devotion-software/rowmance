@@ -4,7 +4,7 @@
 <dict>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>__APPLE_TEAM_ID__.com.jherbert.rowmance</string>
+		<string>__APPLE_TEAM_ID__.software.devotion.rowmance</string>
 	</array>
 </dict>
 </plist>
