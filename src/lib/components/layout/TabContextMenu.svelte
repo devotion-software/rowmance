@@ -13,6 +13,8 @@
   } from '$lib/utils/tab-sql-generation';
   import type { OpenItem } from '$lib/stores/panels.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
+  import { queryEditorCache } from '$lib/stores/queryEditorState';
+  import type { PanelKind } from '$lib/types';
 
   interface Props {
     item: OpenItem;
@@ -53,9 +55,47 @@
   const isTabBar = $derived(settingsStore.settings.openItemsLocation === 'top');
   const beforeLabel = $derived(isTabBar ? 'Close tabs to the left' : 'Close tabs above');
   const afterLabel = $derived(isTabBar ? 'Close tabs to the right' : 'Close tabs below');
+
+  const COPYABLE_KINDS = new Set([
+    'query_editor',
+    'table_browser',
+    'table_structure',
+    'ddl_viewer',
+  ]);
+  const canOpenCopy = $derived(COPYABLE_KINDS.has(item.content.kind));
+
+  /**
+   * Content for a copy of this tab. A query editor copy takes the editor's
+   * current text and is detached from any saved query, so the two tabs can't
+   * overwrite the same file.
+   */
+  function copyContent(): PanelKind {
+    const content = item.content;
+    if (content.kind !== 'query_editor') return content;
+    const cached = content.editorId ? queryEditorCache.get(content.editorId) : undefined;
+    return {
+      kind: 'query_editor',
+      connectionId: content.connectionId,
+      database: content.database,
+      initialSql: cached?.sql ?? content.initialSql,
+      initialDescription: cached?.description ?? content.initialDescription,
+      initialAnnotations: cached?.annotations ?? content.initialAnnotations,
+    };
+  }
 </script>
 
 <ContextMenu {x} {y} {open} {onclose} {minWidth}>
+  {#if canOpenCopy}
+    <CtxItem
+      onclick={() => {
+        const id = item.id;
+        const content = copyContent();
+        onclose();
+        panelStore.duplicateItem(id, content);
+      }}>Open copy</CtxItem
+    >
+    <CtxSep />
+  {/if}
   {#if item.content.kind === 'query_editor' && item.content.savedQueryId}
     <CtxItem
       onclick={() => {
@@ -142,6 +182,14 @@
         onclose();
         oncloseothers(id);
       }}>Close other tabs</CtxItem
+    >
+  {/if}
+  {#if splitItems.length > 1}
+    <CtxItem
+      onclick={() => {
+        onclose();
+        panelStore.closeSavedItems(splitId);
+      }}>Close saved tabs</CtxItem
     >
   {/if}
   {#if 'connectionId' in item.content}

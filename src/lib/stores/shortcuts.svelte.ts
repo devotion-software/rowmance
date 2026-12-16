@@ -35,7 +35,10 @@ export type ShortcutAction =
   | 'TABLE_SEARCH'
   | 'TABLE_FILTER_BY_PK'
   | 'TABLE_GO_TO_ROW'
+  | 'TABLE_GO_TO_COLUMN'
   | 'TABLE_CLEAR_FILTERS'
+  | 'TABLE_OPEN_FILTERS'
+  | 'TABLE_OPEN_SQL_FILTER'
   | 'PAGE_NEXT'
   | 'PAGE_PREV'
   | 'COMMAND_PALETTE'
@@ -67,7 +70,8 @@ export type ShortcutAction =
   | 'SPLIT_FOCUS_PREV'
   | 'TABLE_CLONE_ROW'
   | 'TABLE_COMPARE_CELLS'
-  | 'CONNECT_TO_CONNECTION';
+  | 'CONNECT_TO_CONNECTION'
+  | 'REVEAL_IN_TREE';
 
 export type ShortcutGroup = 'Query Editor' | 'Navigation' | 'Table View' | 'General';
 export type ShortcutLocation = 'global' | 'query-editor' | 'table-view';
@@ -487,6 +491,36 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     vim: 'g n',
   },
   {
+    action: 'TABLE_OPEN_FILTERS',
+    label: 'Open Filters',
+    group: 'Table View',
+    global: false,
+    location: 'table-view',
+    vscode: 'Mod+Alt+F',
+    jetbrains: 'Mod+Alt+F',
+    vim: 'g f',
+  },
+  {
+    action: 'TABLE_OPEN_SQL_FILTER',
+    label: 'Open Filters (SQL)',
+    group: 'Table View',
+    global: false,
+    location: 'table-view',
+    vscode: 'Mod+Alt+Shift+F',
+    jetbrains: 'Mod+Alt+Shift+F',
+    vim: 'g F',
+  },
+  {
+    action: 'TABLE_GO_TO_COLUMN',
+    label: 'Go to Column',
+    group: 'Table View',
+    global: false,
+    location: 'table-view',
+    vscode: 'Mod+Shift+O',
+    jetbrains: 'Mod+Shift+O',
+    vim: 'g C',
+  },
+  {
     action: 'TABLE_CLEAR_FILTERS',
     label: 'Clear Filters',
     group: 'Table View',
@@ -637,6 +671,16 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     vscode: 'Mod+Shift+C',
     jetbrains: 'Mod+Shift+C',
     vim: 'g c',
+  },
+  {
+    action: 'REVEAL_IN_TREE',
+    label: 'Reveal Current Table in Sidebar',
+    group: 'Navigation',
+    global: true,
+    location: 'global',
+    vscode: 'Mod+Shift+J',
+    jetbrains: 'Alt+F1',
+    vim: 'g o',
   },
 ];
 
@@ -808,6 +852,12 @@ export function useShortcuts() {
       const next = new Map(overrides);
       next.delete(action);
       overrides = next;
+      await persistOverrides();
+    },
+
+    /** Replace every override at once (used by "Import shortcuts"). */
+    async replaceOverrides(next: Map<ShortcutAction, string>) {
+      overrides = new Map(next);
       await persistOverrides();
     },
 

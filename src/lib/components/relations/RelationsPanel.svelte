@@ -48,6 +48,10 @@
     vrId?: string;
     targetConnectionId?: string;
     targetDatabase?: string;
+    /** Second equality filter, used by polymorphic relations (the type column). */
+    extraFilter?: { column: string; value: CellValue };
+    /** The polymorphic type value this entry was resolved through, shown as a badge. */
+    polymorphicType?: string;
   }
 
   const cellSelectionStore = useCellSelection();
@@ -225,6 +229,76 @@
         });
       }
 
+      // Polymorphic virtual relations — forward: the selected column is a value
+      // column; the row's type column picks which mapping (target table) applies.
+      const pvrs = vrStore.polymorphicRelations.filter(
+        (r) =>
+          r.connectionId === sel.connectionId &&
+          r.database === sel.database &&
+          r.table === sel.table &&
+          r.valueColumn === columnName,
+      );
+      for (const pvr of pvrs) {
+        const typeIdx = sel.columns.findIndex((c) => c.name === pvr.typeColumn);
+        const typeValue = typeIdx >= 0 ? sel.row[typeIdx] : undefined;
+        if (typeValue === null || typeValue === undefined) continue;
+        const mapping = pvr.mappings.find((m) => m.typeValue === String(typeValue));
+        if (!mapping) continue;
+        entries.push({
+          edge: null,
+          direction: 'forward',
+          targetTable: mapping.to.table,
+          filterColumn: mapping.to.column,
+          filterValue: cellValue,
+          rows: [],
+          columnNames: [],
+          totalRows: null,
+          queryId: null,
+          loading: true,
+          error: null,
+          expanded: true,
+          virtual: true,
+          vrId: `${pvr.id}:${mapping.id}`,
+          targetConnectionId: mapping.to.connectionId,
+          targetDatabase: mapping.to.database,
+          polymorphicType: mapping.typeValue,
+        });
+      }
+
+      // Polymorphic virtual relations — reverse: the selected column is a mapping
+      // target, so list rows in the polymorphic table with that type and value.
+      for (const pvr of vrStore.polymorphicRelations) {
+        for (const mapping of pvr.mappings) {
+          if (
+            mapping.to.connectionId !== sel.connectionId ||
+            mapping.to.database !== sel.database ||
+            mapping.to.table !== sel.table ||
+            mapping.to.column !== columnName
+          )
+            continue;
+          entries.push({
+            edge: null,
+            direction: 'reverse',
+            targetTable: pvr.table,
+            filterColumn: pvr.valueColumn,
+            filterValue: cellValue,
+            extraFilter: { column: pvr.typeColumn, value: mapping.typeValue },
+            rows: [],
+            columnNames: [],
+            totalRows: null,
+            queryId: null,
+            loading: true,
+            error: null,
+            expanded: true,
+            virtual: true,
+            vrId: `${pvr.id}:${mapping.id}:rev`,
+            targetConnectionId: pvr.connectionId,
+            targetDatabase: pvr.database,
+            polymorphicType: mapping.typeValue,
+          });
+        }
+      }
+
       relations = entries;
       globalLoading = false;
 
@@ -237,8 +311,7 @@
           const connDialect = connectionStore.getById(connId)?.dialectInfo ?? defaultDialectInfo;
           try {
             const tRef = dialectTableRef(db, rel.targetTable, connDialect);
-            const qCol = dialectQi(rel.filterColumn, connDialect);
-            const sql = `SELECT * FROM ${tRef} WHERE ${qCol} = ${valueLiteral(rel.filterValue)}`;
+            const sql = `SELECT * FROM ${tRef} WHERE ${relationWhere(rel, connDialect)}`;
             const result = await executeQuery(
               connId,
               sql,
@@ -268,6 +341,14 @@
     }
   }
 
+  function relationWhere(rel: RelationEntry, d: typeof defaultDialectInfo): string {
+    let where = `${dialectQi(rel.filterColumn, d)} = ${valueLiteral(rel.filterValue)}`;
+    if (rel.extraFilter) {
+      where += ` AND ${dialectQi(rel.extraFilter.column, d)} = ${valueLiteral(rel.extraFilter.value)}`;
+    }
+    return where;
+  }
+
   async function openRelation(sel: CellSelection, rel: RelationEntry) {
     const connId = rel.targetConnectionId ?? sel.connectionId;
     const db = rel.targetDatabase ?? sel.database;
@@ -280,7 +361,7 @@
       connectionId: connId,
       database: db,
       table: rel.targetTable,
-      initialFilter: `${dialectQi(rel.filterColumn, connDialect2)} = ${valueLiteral(rel.filterValue)}`,
+      initialFilter: relationWhere(rel, connDialect2),
     });
   }
 
@@ -294,6 +375,7 @@
   $effect(() => {
     const sel = cellSelectionStore.current;
     const _vr = vrStore.relations; // track virtual relation changes
+    const _pvr = vrStore.polymorphicRelations;
 
     const timer = setTimeout(() => {
       if (sel && sel.columnName && sel.cellValue !== null && sel.cellValue !== undefined) {
@@ -411,6 +493,11 @@
                       <span class="card-header-text">
                         <span class="card-table">{rel.targetTable}</span>
                         <span class="card-filter">{rel.filterColumn}</span>
+                        {#if rel.polymorphicType}
+                          <span class="virtual-badge" title="Polymorphic relation type"
+                            >{rel.polymorphicType}</span
+                          >
+                        {/if}
                         {#if rel.virtual}
                           <span class="virtual-badge" title="Virtual relation"
                             >{#if rel.targetConnectionId}<span class="card-via"
@@ -548,6 +635,11 @@
                       <span class="card-header-text">
                         <span class="card-table">{rel.targetTable}</span>
                         <span class="card-filter">{rel.filterColumn}</span>
+                        {#if rel.polymorphicType}
+                          <span class="virtual-badge" title="Polymorphic relation type"
+                            >{rel.polymorphicType}</span
+                          >
+                        {/if}
                         {#if rel.virtual}
                           <span class="virtual-badge" title="Virtual relation"
                             >{#if rel.targetConnectionId}<span class="card-via"
@@ -1073,6 +1165,7 @@
 
   .data-table {
     width: max-content;
+    min-width: 100%;
     border-collapse: collapse;
     font-size: var(--font-size-xs);
   }

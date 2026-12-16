@@ -3,7 +3,19 @@
   import type { QueryResult } from '$lib/types';
   import type { ColumnMeta } from '$lib/types';
   import Loader from '$lib/components/ui/Loader.svelte';
-  import DataTable from '$lib/components/table/DataTable.svelte';
+  import DataTable, {
+    type PageInfo,
+    type QuickViewData,
+  } from '$lib/components/table/DataTable.svelte';
+  import { listForeignKeys } from '$lib/tauri/schema';
+  import { useVirtualRelations } from '$lib/stores/virtualRelations.svelte';
+  import { resultColumnSources } from '$lib/utils/resultColumnSources';
+  import { relationTargets, type RelationTarget } from '$lib/utils/relationTargets';
+  import { openRelationTarget, fetchRelationQuickView } from '$lib/utils/relationNav';
+  import { pickRelationTarget } from '$lib/stores/relationPicker.svelte';
+  import type { ForeignKeyInfo } from '$lib/types';
+  import ChevronIcon from '$lib/components/icons/ChevronIcon.svelte';
+  import ChevronDoubleIcon from '$lib/components/icons/ChevronDoubleIcon.svelte';
   import ColumnPicker from '$lib/components/table/ColumnPicker.svelte';
   import {
     exportResultToFile,
@@ -22,6 +34,7 @@
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
   import AiModal from '$lib/components/ai/AiModal.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
+  import { effectiveAiContextLevel } from '$lib/ai/contextLevel';
   import { useCellSelection } from '$lib/stores/cellSelection.svelte';
   import { useLiveView } from '$lib/stores/liveView.svelte';
   import CopyIcon from '$lib/components/icons/CopyIcon.svelte';
@@ -230,6 +243,106 @@
 
   let canSave = $derived(canEdit && detectedTable !== null && !!detectedDatabase);
 
+  // ── Foreign-key / virtual-relation navigation ─────────────────────────────
+  // Result columns that come straight from a table column (see
+  // resultColumnSources) get the same cmd-click / cmd-shift-click as the table view.
+
+  const vrStore = useVirtualRelations();
+
+  const columnSources = $derived.by(() => {
+    const stmt = statements[activeTab];
+    if (!stmt || !result || !connectionId) return new Map();
+    return resultColumnSources(
+      stmt,
+      result.columns.map((c) => c.name),
+    );
+  });
+
+  // FKs per source table, keyed "db\u0000table".
+  let sourceForeignKeys = $state<Map<string, ForeignKeyInfo[]>>(new Map());
+
+  function sourceDb(src: { database: string | null }): string {
+    return src.database ?? database ?? '';
+  }
+
+  $effect(() => {
+    const sources = columnSources;
+    const connId = connectionId;
+    const instance = instanceDb;
+    if (!connId || sources.size === 0) {
+      sourceForeignKeys = new Map();
+      return;
+    }
+    const keys = [...new Set([...sources.values()].map((s) => `${sourceDb(s)}\u0000${s.table}`))];
+    let cancelled = false;
+    Promise.all(
+      keys.map(async (key) => {
+        const [db, table] = key.split('\u0000');
+        const fks = await listForeignKeys(connId, db, table, instance).catch(() => []);
+        return [key, fks] as const;
+      }),
+    ).then((entries) => {
+      if (!cancelled) sourceForeignKeys = new Map(entries);
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  function columnTargets(colName: string, row: Record<string, CellValue>): RelationTarget[] {
+    const src = columnSources.get(colName);
+    if (!src || !connectionId) return [];
+    const db = sourceDb(src);
+    // Re-key the row by the source table's own column names (polymorphic
+    // relations look up their type column by name).
+    const sourceRow: Record<string, CellValue> = {};
+    for (const [name, other] of columnSources) {
+      if (other.table === src.table && sourceDb(other) === db) sourceRow[other.column] = row[name];
+    }
+    return relationTargets(
+      { connectionId, database: db, table: src.table, column: src.column, row: sourceRow },
+      sourceForeignKeys.get(`${db}\u0000${src.table}`) ?? [],
+      vrStore.relations,
+      vrStore.polymorphicRelations,
+    );
+  }
+
+  // Mark columns that can link anywhere so DataTable shows them as links.
+  const navColumns = $derived.by(() => {
+    if (!result) return [];
+    return result.columns.map((col) => {
+      const src = columnSources.get(col.name);
+      if (!src || !connectionId) return col;
+      const db = sourceDb(src);
+      const linkable =
+        (sourceForeignKeys.get(`${db}\u0000${src.table}`) ?? []).some((fk) =>
+          fk.columns.includes(src.column),
+        ) ||
+        vrStore.hasForwardFrom(connectionId, db, src.table, src.column) ||
+        vrStore.hasPolymorphicValueColumn(connectionId, db, src.table, src.column);
+      return linkable ? { ...col, isForeignKey: true } : col;
+    });
+  });
+
+  async function handleResultFkClick(
+    colName: string,
+    value: CellValue,
+    row: Record<string, CellValue>,
+  ): Promise<void> {
+    const target = await pickRelationTarget(columnTargets(colName, row));
+    if (target) await openRelationTarget(target, value);
+  }
+
+  async function handleResultFkQuickView(
+    colName: string,
+    value: CellValue,
+    row: Record<string, CellValue>,
+  ): Promise<QuickViewData | null> {
+    const target = await pickRelationTarget(columnTargets(colName, row));
+    if (!target || !connectionId) return null;
+    return fetchRelationQuickView(target, value, { connectionId, instanceDb });
+  }
+
   function handleCellSelect(colIndex: number, row: CellValue[]): void {
     if (!result || !connectionId || !detectedTable || !detectedDatabase) return;
     const col = result.columns[colIndex];
@@ -272,6 +385,17 @@
   });
 
   let currentColumns = $derived<ColumnMeta[]>(result?.columns ?? []);
+
+  // ── Pagination ────────────────────────────────────────────────────────────
+  // DataTable shows rows a page at a time; these drive the page controls.
+
+  let pageIndex = $state(0);
+  let pageInfo = $state<PageInfo | null>(null);
+
+  function goToPage(index: number): void {
+    const last = (pageInfo?.pageCount ?? 1) - 1;
+    pageIndex = Math.max(0, Math.min(index, last));
+  }
 
   // ── Reset effects ─────────────────────────────────────────────────────────
 
@@ -691,7 +815,7 @@
           Columns
         </button>
         <button class="toolbar-btn" onclick={openLocalSearch}> Search </button>
-        {#if settingsStore.settings.aiProvider !== 'none' && settingsStore.settings.aiContextLevel === 'structure_and_data'}
+        {#if settingsStore.settings.aiProvider !== 'none' && effectiveAiContextLevel(settingsStore.settings, connectionId) === 'structure_and_data'}
           <button
             class="toolbar-btn"
             onclick={() => {
@@ -702,6 +826,53 @@
           </button>
         {/if}
         <div class="toolbar-spacer"></div>
+        {#if pageInfo && pageInfo.pageCount !== null && pageInfo.pageCount > 1}
+          <span class="row-range">
+            {(pageInfo.pageOffset + 1).toLocaleString()}–{(
+              pageInfo.pageOffset + pageInfo.pageRowsLength
+            ).toLocaleString()}
+            of {(pageInfo.processedRowsLength ?? 0).toLocaleString()}
+          </span>
+          <div class="page-nav-group">
+            {#if pageInfo.pageCount > 2}
+              <button
+                class="page-nav-btn"
+                onclick={() => goToPage(0)}
+                disabled={pageIndex === 0}
+                aria-label="First page"
+              >
+                <ChevronDoubleIcon direction="left" width={12} height={12} />
+              </button>
+            {/if}
+            <button
+              class="page-nav-btn"
+              class:page-nav-btn--bordered={pageInfo.pageCount > 2}
+              onclick={() => goToPage(pageIndex - 1)}
+              disabled={pageIndex === 0}
+              aria-label="Previous page"
+            >
+              <ChevronIcon direction="left" width={12} height={12} />
+            </button>
+            <button
+              class="page-nav-btn page-nav-btn--bordered"
+              onclick={() => goToPage(pageIndex + 1)}
+              disabled={pageIndex >= pageInfo.pageCount - 1}
+              aria-label="Next page"
+            >
+              <ChevronIcon direction="right" width={12} height={12} />
+            </button>
+            {#if pageInfo.pageCount > 2}
+              <button
+                class="page-nav-btn page-nav-btn--bordered"
+                onclick={() => goToPage(pageInfo!.pageCount! - 1)}
+                disabled={pageIndex >= pageInfo.pageCount - 1}
+                aria-label="Last page"
+              >
+                <ChevronDoubleIcon direction="right" width={12} height={12} />
+              </button>
+            {/if}
+          </div>
+        {/if}
         {#if pendingCount > 0}
           <span class="pending-label">{pendingCount} pending</span>
           {#if canSave}
@@ -732,8 +903,13 @@
       <div class="table-wrapper">
         {#key tableKey}
           <DataTable
-            columns={result.columns}
+            columns={navColumns}
             rows={displayRows}
+            totalRows={displayRows.length}
+            bind:pageIndex
+            onPageInfo={(info) => {
+              pageInfo = info;
+            }}
             editable={canEdit}
             {hiddenColumns}
             {addRowTrigger}
@@ -755,6 +931,9 @@
             database={detectedDatabase ?? undefined}
             onCellSelect={detectedTable ? handleCellSelect : undefined}
             onRowSelect={detectedTable ? handleRowSelect : undefined}
+            onForeignKeyClick={handleResultFkClick}
+            onForeignKeyQuickView={handleResultFkQuickView}
+            isForeignKeyNavigable={(col, _v, row) => columnTargets(col, row).length > 0}
           />
         {/key}
       </div>
@@ -1324,6 +1503,50 @@
 
   .toolbar-spacer {
     flex: 1;
+  }
+
+  .row-range {
+    font-size: var(--font-size-xs);
+    color: var(--color-text-secondary);
+    font-family: var(--font-family-mono);
+    white-space: nowrap;
+  }
+
+  .page-nav-group {
+    display: flex;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .page-nav-btn {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    background: var(--color-bg-tertiary);
+    color: var(--color-text-muted);
+    cursor: pointer;
+    transition:
+      background var(--transition-fast),
+      color var(--transition-fast);
+  }
+
+  .page-nav-btn--bordered {
+    border-left: 1px solid var(--color-border);
+  }
+
+  .page-nav-btn:hover:not(:disabled) {
+    background: var(--color-bg-hover);
+    color: var(--color-text-primary);
+  }
+
+  .page-nav-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
   }
 
   .pending-label {

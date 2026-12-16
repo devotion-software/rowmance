@@ -48,6 +48,7 @@ export async function executeMultiQuery(
   instanceDb?: string | null,
   sessionId?: string | null,
   source: QuerySource = 'system',
+  runId?: string | null,
 ): Promise<QueryResult[]> {
   return invoke<QueryResult[]>('query_execute_multi', {
     connectionId,
@@ -56,11 +57,17 @@ export async function executeMultiQuery(
     instanceDb: instanceDb ?? null,
     sessionId: sessionId ?? null,
     source,
+    runId: runId ?? null,
   });
 }
 
-export async function cancelQuery(queryId: string): Promise<void> {
-  return invoke<void>('query_cancel', { queryId });
+/**
+ * Cancel a running `executeMultiQuery` call (by the `runId` it was given) on the
+ * server. Resolves to how many statements were cancelled: 0 when nothing was
+ * found or the database type can't cancel (MySQL/MariaDB and Postgres can).
+ */
+export async function cancelQueryRun(connectionId: string, runId: string): Promise<number> {
+  return invoke<number>('query_cancel_run', { connectionId, runId });
 }
 
 export interface RowChange {

@@ -3,6 +3,7 @@
   Fetches the DDL from the backend on mount and shows loading/error states.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { onMount } from 'svelte';
   import { EditorView } from '@codemirror/view';
   import { EditorState, type Extension } from '@codemirror/state';
@@ -15,6 +16,7 @@
   import CloseIcon from '$lib/components/icons/CloseIcon.svelte';
   import { useTabDrag } from '$lib/stores/tabDragState.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
+  import { effectiveAiContextLevel } from '$lib/ai/contextLevel';
   import AiModal from '$lib/components/ai/AiModal.svelte';
 
   interface Props {
@@ -70,6 +72,7 @@
       if (tabDrag.isDragging) tabDrag.end();
     }
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
@@ -202,7 +205,7 @@
       <span class="object-path">{database}.{objectName}</span>
     </span>
     <div class="toolbar-spacer"></div>
-    {#if settingsStore.settings.aiProvider !== 'none' && settingsStore.settings.aiContextLevel !== 'none'}
+    {#if settingsStore.settings.aiProvider !== 'none' && effectiveAiContextLevel(settingsStore.settings, connectionId) !== 'none'}
       <button
         class="copy-btn"
         onclick={() => {

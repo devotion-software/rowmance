@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
-import { executeQuery, executeSelection, cancelQuery, updateRows, explainQuery } from './query';
+import { executeQuery, executeSelection, cancelQueryRun, updateRows, explainQuery } from './query';
 
 const mockInvoke = vi.mocked(invoke);
 
@@ -54,11 +54,14 @@ describe('executeSelection', () => {
   });
 });
 
-describe('cancelQuery', () => {
-  it('invokes query_cancel with the queryId', async () => {
-    mockInvoke.mockResolvedValue(undefined);
-    await cancelQuery('q-id');
-    expect(mockInvoke).toHaveBeenCalledWith('query_cancel', { queryId: 'q-id' });
+describe('cancelQueryRun', () => {
+  it('invokes query_cancel_run with the connection and run id', async () => {
+    mockInvoke.mockResolvedValue(1);
+    expect(await cancelQueryRun('conn-1', 'run-1')).toBe(1);
+    expect(mockInvoke).toHaveBeenCalledWith('query_cancel_run', {
+      connectionId: 'conn-1',
+      runId: 'run-1',
+    });
   });
 });
 

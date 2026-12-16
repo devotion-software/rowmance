@@ -1,6 +1,7 @@
 <script lang="ts">
   import Modal from '$lib/components/Modal.svelte';
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
+  import Checkbox from '$lib/components/ui/Checkbox.svelte';
 
   interface Props {
     title: string;
@@ -13,7 +14,9 @@
     /** When set, shown below the message in a scrollable monospace code block. */
     code?: string;
     zindex?: number;
-    onconfirm: () => void;
+    /** When set, shows a checkbox with this label; its value is passed to onconfirm. */
+    dontAskAgainLabel?: string;
+    onconfirm: (_dontAskAgain: boolean) => void;
     oncancel: () => void;
   }
 
@@ -26,11 +29,13 @@
     requireTypedText,
     code,
     zindex,
+    dontAskAgainLabel,
     onconfirm,
     oncancel,
   }: Props = $props();
 
   let typedValue = $state('');
+  let dontAskAgain = $state(false);
   const canConfirm = $derived(!requireTypedText || typedValue === requireTypedText);
 
   function handleKeydown(e: KeyboardEvent): void {
@@ -41,7 +46,7 @@
       // Enter on a focused button already triggers its native click; only
       // treat Enter as "confirm" when focus isn't on one of the buttons.
       e.preventDefault();
-      if (canConfirm) onconfirm();
+      if (canConfirm) onconfirm(dontAskAgain);
     }
   }
 </script>
@@ -71,6 +76,12 @@
           placeholder={requireTypedText}
         />
       {/if}
+      {#if dontAskAgainLabel}
+        <div class="dont-ask-row">
+          <Checkbox id="confirm-dont-ask-again" size="sm" bind:checked={dontAskAgain} />
+          <label for="confirm-dont-ask-again">{dontAskAgainLabel}</label>
+        </div>
+      {/if}
     </div>
     <div class="modal-footer">
       <button class="btn" onclick={oncancel}>{cancelText}</button>
@@ -78,7 +89,7 @@
         class="btn"
         class:btn--danger={danger}
         class:btn--primary={!danger}
-        onclick={onconfirm}
+        onclick={() => onconfirm(dontAskAgain)}
         disabled={!canConfirm}
       >
         {confirmText}
@@ -97,6 +108,19 @@
     max-width: 92vw;
     overflow: hidden;
     animation: modal-in 140ms ease both;
+  }
+
+  .dont-ask-row {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-2);
+    margin-top: var(--spacing-3);
+    font-size: var(--font-size-sm);
+    color: var(--color-text-secondary);
+  }
+
+  .dont-ask-row label {
+    cursor: pointer;
   }
 
   .modal-card--wide {

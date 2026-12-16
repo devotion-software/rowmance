@@ -4,6 +4,7 @@
   Visual design matches Glass Workspace spec: chevron + color-dot-with-glow + name.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { useConnections } from '$lib/stores/connections.svelte';
   import { useTags } from '$lib/stores/tags.svelte';
   import { usePanels } from '$lib/stores/panels.svelte';
@@ -14,6 +15,9 @@
   import DbIcon from '$lib/components/icons/DbIcon.svelte';
   import TableIcon from '$lib/components/icons/TableIcon.svelte';
   import ShareIcon from '$lib/components/icons/ShareIcon.svelte';
+  import CrosshairIcon from '$lib/components/icons/CrosshairIcon.svelte';
+  import { useShortcuts } from '$lib/stores/shortcuts.svelte';
+  import { tick } from 'svelte';
   import SearchIcon from '$lib/components/icons/SearchIcon.svelte';
   import CloseIcon from '$lib/components/icons/CloseIcon.svelte';
   import ChevronIcon from '$lib/components/icons/ChevronIcon.svelte';
@@ -57,6 +61,7 @@
   const toast = useToast();
   const tabDrag = useTabDrag();
   const globalSearchCache = useGlobalSearchCache();
+  const shortcutsStore = useShortcuts();
 
   let treeScrollEl = $state<HTMLDivElement | undefined>(undefined);
 
@@ -67,6 +72,12 @@
     }
     document.addEventListener('focus-schema-tree', handleFocusSchemaTree);
     return () => document.removeEventListener('focus-schema-tree', handleFocusSchemaTree);
+  });
+
+  $effect(() => {
+    const handleReveal = () => void revealActiveTable();
+    document.addEventListener('reveal-in-schema-tree', handleReveal);
+    return () => document.removeEventListener('reveal-in-schema-tree', handleReveal);
   });
 
   // ── Add / edit forms ──────────────────────────────────────────────────────
@@ -463,6 +474,83 @@
       focusedContent.database === database &&
       focusedContent.table === tableName
     );
+  }
+
+  /** The table shown in the focused tab (data or structure), if any. */
+  const activeTableTarget = $derived.by(() => {
+    const c = focusedContent;
+    if (c?.kind !== 'table_browser' && c?.kind !== 'table_structure') return null;
+    return {
+      connectionId: c.connectionId,
+      database: c.database,
+      table: c.table,
+      instanceDb: 'instanceDb' in c ? (c.instanceDb ?? null) : null,
+    };
+  });
+
+  function tableRowKey(connectionId: string, database: string, table: string): string {
+    return `${connectionId}|${database}|${table}`;
+  }
+
+  function addTo(set: Set<string>, ...keys: string[]): Set<string> {
+    return new Set([...set, ...keys]);
+  }
+
+  /**
+   * Expand the tree down to the focused tab's table, scroll it into view and
+   * focus it. Clears any tree filter so the row is guaranteed to be rendered.
+   */
+  async function revealActiveTable(): Promise<void> {
+    const target = activeTableTarget;
+    if (!target) return;
+    const profile = connectionStore.profiles.find((p) => p.id === target.connectionId);
+    if (!profile) return;
+    const { connectionId, database, table, instanceDb } = target;
+
+    filterQuery = '';
+    filterCollapseOverrides = new Set();
+
+    // Open every folder the connection sits in.
+    if (profile.groupId === null) {
+      ungroupedExpanded = true;
+    } else {
+      const ancestors: string[] = [];
+      let groupId: string | null = profile.groupId;
+      while (groupId && !ancestors.includes(groupId)) {
+        ancestors.push(groupId);
+        groupId = connectionStore.groups.find((g) => g.id === groupId)?.parentId ?? null;
+      }
+      expandedGroups = addTo(expandedGroups, ...ancestors);
+    }
+
+    expandedConnections = addTo(expandedConnections, connectionId);
+    await loadDatabases(connectionId);
+
+    if (instanceDb && profile.dialectInfo?.hasInstanceDatabases) {
+      // SQL Server: instance database → schema → table. `database` is the schema.
+      expandedDatabases = addTo(expandedDatabases, `${connectionId}/${instanceDb}`);
+      await loadSchemas(connectionId, instanceDb);
+      expandedSchemas = addTo(expandedSchemas, `${connectionId}/${instanceDb}/${database}`);
+      await loadTablesForSchema(connectionId, instanceDb, database);
+    } else {
+      const usesSchema = profile.dialectInfo?.usesSchema ?? false;
+      const usesDatabaseKeyword = profile.dialectInfo?.usesDatabaseKeyword ?? false;
+      const keys = [`${connectionId}/${database}`];
+      if (usesSchema && !usesDatabaseKeyword) keys.push(`${connectionId}/__db__`);
+      expandedDatabases = addTo(expandedDatabases, ...keys);
+      await loadTables(connectionId, database);
+    }
+
+    await tick();
+    const row = treeScrollEl?.querySelector<HTMLElement>(
+      `[data-table-key="${CSS.escape(tableRowKey(connectionId, database, table))}"]`,
+    );
+    if (row) {
+      row.scrollIntoView({ block: 'center' });
+      row.focus({ preventScroll: true });
+    } else {
+      toast.addToast(`Couldn't find ${table} in the sidebar`, 'info');
+    }
   }
 
   function openTable(connectionId: string, database: string, table: string, instanceDb?: string) {
@@ -1641,6 +1729,7 @@
     }
 
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
 
     return () => {
@@ -1660,6 +1749,18 @@
     <span class="header-label">CONNECTIONS</span>
     <span class="header-count">{connectionStore.profiles.length}</span>
     <div class="spacer"></div>
+    {#if activeTableTarget}
+      <button
+        class="header-icon-btn"
+        onclick={() => void revealActiveTable()}
+        title="Reveal {activeTableTarget.table} in the tree ({shortcutsStore.getShortcut(
+          'REVEAL_IN_TREE',
+        )})"
+        aria-label="Reveal current table in the tree"
+      >
+        <CrosshairIcon width={13} height={13} />
+      </button>
+    {/if}
     <button
       class="header-icon-btn"
       onclick={() => panelStore.openInFocused({ kind: 'connections' })}
@@ -2106,6 +2207,7 @@
                               class="table-row"
                               class:system-item={isTableSystem}
                               class:active={isTableActive(profile.id, schema, table.name)}
+                              data-table-key={tableRowKey(profile.id, schema, table.name)}
                               onclick={(e) => {
                                 if (tabDrag.isDragging) {
                                   e.preventDefault();
@@ -2200,6 +2302,7 @@
                                 class="table-row"
                                 class:system-item={isTableSystem}
                                 class:active={isTableActive(profile.id, database, table.name)}
+                                data-table-key={tableRowKey(profile.id, database, table.name)}
                                 class:dragging={tabDrag.isDragging &&
                                   tabDrag.dragContent?.kind === 'table_browser' &&
                                   tabDrag.dragContent.connectionId === profile.id &&
@@ -2272,6 +2375,7 @@
                           class="table-row"
                           class:system-item={isTableSystem}
                           class:active={isTableActive(profile.id, database, table.name)}
+                                data-table-key={tableRowKey(profile.id, database, table.name)}
                           class:dragging={tabDrag.isDragging &&
                             tabDrag.dragContent?.kind === 'table_browser' &&
                             tabDrag.dragContent.connectionId === profile.id &&

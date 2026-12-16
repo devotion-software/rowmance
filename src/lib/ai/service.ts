@@ -500,9 +500,46 @@ export async function generateQuery(
 
   console.log('[AI] generateQuery system prompt:', systemPrompt);
   console.log('[AI] generateQuery user message (first 500 chars):', prompt.slice(0, 500));
-  const raw = await callAi(config, systemPrompt, prompt, 'SELECT');
+  // No "SELECT" prefill: it made the model start writing table names straight from
+  // the request's wording (and ruled out INSERT/UPDATE requests).
+  const raw = await callAi(
+    config,
+    systemPrompt,
+    buildGenerateUserMessage(prompt, structureContext || undefined),
+  );
+  return extractSql(raw);
+}
+
+/**
+ * Frame the user's request as a query-writing task. Sent raw, a request phrased
+ * as a question ("how can I get…") or a bare instruction ("get all…") was often
+ * answered from its own wording (e.g. a guessed `people` table) instead of from
+ * the schema in the system prompt.
+ */
+export function buildGenerateUserMessage(request: string, schemaContext?: string): string {
+  const lines = [`Write one SQL query for this request:`, '', request.trim()];
+  if (schemaContext) {
+    const tableNames = [...schemaContext.matchAll(/^(\w+):$/gm)].map((m) => m[1]);
+    lines.push(
+      '',
+      `Use only these tables, with the columns and foreign keys listed in the schema: ${tableNames.join(', ')}.`,
+      `Words in the request (like "people" or "users") describe the data; map them to the real table and column names above.`,
+    );
+  }
+  lines.push('', 'Reply with the SQL only.');
+  return lines.join('\n');
+}
+
+const SQL_START =
+  /^\s*(SELECT|WITH|INSERT|UPDATE|DELETE|MERGE|REPLACE|CREATE|ALTER|DROP|TRUNCATE|SHOW|EXPLAIN|CALL|EXEC)\b/i;
+
+/** Pull the SQL out of a model reply: a fenced block, else from the first SQL line on. */
+export function extractSql(raw: string): string {
   const codeBlock = raw.match(/```(?:sql)?\n?([\s\S]*?)```/i);
-  return (codeBlock ? codeBlock[1] : raw).trim();
+  if (codeBlock) return codeBlock[1].trim();
+  const lines = raw.split('\n');
+  const start = lines.findIndex((l) => SQL_START.test(l));
+  return (start > 0 ? lines.slice(start).join('\n') : raw).trim();
 }
 
 export async function explainQuery(

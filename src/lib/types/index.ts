@@ -583,6 +583,8 @@ export interface AppSettings {
   showGeneratedSql: boolean;
   editorTabSize: number;
   editorLineWrap: boolean;
+  /** Show line numbers relative to the cursor line (vim style). */
+  editorRelativeLineNumbers: boolean;
   fontFamily: string;
   fontSize: number;
   shortcutPreset: 'vscode' | 'vim' | 'jetbrains';
@@ -628,6 +630,12 @@ export interface AppSettings {
   aiBaseUrl: string;
   aiContextLevel: AiContextLevel;
   aiDataSampleRows: number;
+  /** Per-connection context level, overriding aiContextLevel. Keyed by connection id. */
+  aiContextLevelOverrides: Record<string, AiContextLevel>;
+  /** Show a warning in the AI panel when the context level is 'none'. */
+  aiWarnNoContext: boolean;
+  /** Remind the user to review AI-generated SQL before running it. */
+  aiWarnCheckQueries: boolean;
   /** Highlight rows that appear to be soft-deleted based on column values. */
   softDeleteHighlight: boolean;
   /** Strike through text in soft-deleted rows. */
@@ -648,6 +656,10 @@ export interface AppSettings {
   tabCloseFocusBehavior: 'none' | 'previous' | 'next' | 'lastViewed';
   /** Where a newly opened tab is inserted relative to the existing tabs. */
   newTabPosition: 'start' | 'end' | 'before-current' | 'after-current';
+  /** Ask before closing a query editor tab with unsaved changes. */
+  confirmCloseUnsavedQuery: boolean;
+  /** Ask before closing a table tab (data, structure or DDL) with unsaved changes. */
+  confirmCloseUnsavedTable: boolean;
   /** Highlight cells whose date value is today's date, using the accent colour. */
   highlightTodayDate: boolean;
 }
@@ -659,6 +671,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showGeneratedSql: false,
   editorTabSize: 2,
   editorLineWrap: false,
+  editorRelativeLineNumbers: false,
   fontFamily: 'system-ui',
   fontSize: 13,
   shortcutPreset: 'vscode',
@@ -698,6 +711,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aiBaseUrl: '',
   aiContextLevel: 'none',
   aiDataSampleRows: 3,
+  aiContextLevelOverrides: {},
+  aiWarnNoContext: true,
+  aiWarnCheckQueries: true,
   softDeleteHighlight: true,
   softDeleteStrikethrough: true,
   softDeleteConditions: [
@@ -727,6 +743,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   statusBarVisible: true,
   statusBarHiddenSegments: [],
   tabCloseFocusBehavior: 'next',
+  confirmCloseUnsavedQuery: true,
+  confirmCloseUnsavedTable: true,
   newTabPosition: 'end',
   highlightTodayDate: false,
 };

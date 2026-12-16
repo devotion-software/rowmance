@@ -14,11 +14,18 @@
   import { useTags } from '$lib/stores/tags.svelte';
   import { useDashboards } from '$lib/stores/dashboards.svelte';
   import { useShortcuts } from '$lib/stores/shortcuts.svelte';
+  import { useConnections } from '$lib/stores/connections.svelte';
   import KeyboardShortcuts from '$lib/components/settings/KeyboardShortcuts.svelte';
   import ThemeEditor from '$lib/components/settings/ThemeEditor.svelte';
   import * as themesApi from '$lib/tauri/themes';
   import * as savedQueriesApi from '$lib/tauri/saved_queries';
-  import { DEFAULT_SETTINGS, type AppSettings, type ThemeMeta, type SoftDeleteConditionType } from '$lib/types';
+  import {
+    DEFAULT_SETTINGS,
+    type AiContextLevel,
+    type AppSettings,
+    type ThemeMeta,
+    type SoftDeleteConditionType,
+  } from '$lib/types';
   import { errorMessage } from '$lib/utils/errors';
   import { useToast } from '$lib/stores/toast.svelte';
   import Modal from '$lib/components/Modal.svelte';
@@ -46,6 +53,28 @@
 
   const tagsStore = useTags();
   const shortcutsStore = useShortcuts();
+  const connectionsStore = useConnections();
+
+  const AI_CONTEXT_OPTIONS = [
+    { value: 'none', label: 'None' },
+    { value: 'structure', label: 'Structure only' },
+    { value: 'structure_and_data', label: 'Structure + sample data' },
+  ];
+
+  // Saved connections that don't have a context-level override yet.
+  const overrideConnectionOptions = $derived(
+    connectionsStore.profiles
+      .filter((p) => !p.unsaved && !(p.id in (settings.aiContextLevelOverrides ?? {})))
+      .map((p) => ({ value: p.id, label: p.name })),
+  );
+
+  /** Set (or with null, remove) a connection's AI context level override. */
+  function setContextOverride(connectionId: string, level: AiContextLevel | null) {
+    const next = { ...(settings.aiContextLevelOverrides ?? {}) };
+    if (level) next[connectionId] = level;
+    else delete next[connectionId];
+    update('aiContextLevelOverrides', next);
+  }
   let newTagName = $state('');
   let newTagColor = $state('#4f46e5');
 
@@ -74,6 +103,7 @@
     editor: [
       'editorTabSize',
       'editorLineWrap',
+      'editorRelativeLineNumbers',
       'fontFamily',
       'fontSize',
       'queryLivePollIntervalMs',
@@ -98,8 +128,20 @@
       'newTabPosition',
       'emptyPanelMode',
       'emptyPanelDashboardId',
+      'confirmCloseUnsavedQuery',
+      'confirmCloseUnsavedTable',
     ],
-    ai: ['aiProvider', 'aiApiKey', 'aiBaseUrl', 'aiModel', 'aiContextLevel', 'aiDataSampleRows'],
+    ai: [
+      'aiProvider',
+      'aiApiKey',
+      'aiBaseUrl',
+      'aiModel',
+      'aiContextLevel',
+      'aiDataSampleRows',
+      'aiContextLevelOverrides',
+      'aiWarnNoContext',
+      'aiWarnCheckQueries',
+    ],
   };
 
   // Every setting shown on a settings page. "Reset all" is limited to these so it
@@ -909,6 +951,20 @@
 
         <div class="setting-row">
           <div class="setting-label">
+            <span class="label-text">Relative Line Numbers</span>
+            <span class="label-hint"
+              >Number lines by their distance from the cursor, with the cursor line showing its
+              actual number</span
+            >
+          </div>
+          <Checkbox
+            checked={settings.editorRelativeLineNumbers}
+            onchange={(c) => update('editorRelativeLineNumbers', c)}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">
             <span class="label-text">Font Family</span>
             <span class="label-hint">Font used in the editor and results</span>
           </div>
@@ -1488,6 +1544,34 @@
             />
           </div>
         {/if}
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="label-text">Confirm Closing Unsaved Queries</span>
+            <span class="label-hint"
+              >Ask before closing a query tab with unsaved changes. Turned off by "Don't ask
+              again".</span
+            >
+          </div>
+          <Checkbox
+            checked={settings.confirmCloseUnsavedQuery}
+            onchange={(c) => update('confirmCloseUnsavedQuery', c)}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="label-text">Confirm Closing Unsaved Tables</span>
+            <span class="label-hint"
+              >Ask before closing a table tab with unsaved edits. Turned off by "Don't ask
+              again".</span
+            >
+          </div>
+          <Checkbox
+            checked={settings.confirmCloseUnsavedTable}
+            onchange={(c) => update('confirmCloseUnsavedTable', c)}
+          />
+        </div>
       </div>
     {:else if activeSection === 'ai'}
       <div class="section-header">
@@ -1618,7 +1702,81 @@
             />
           </div>
 
-          {#if settings.aiContextLevel === 'structure_and_data'}
+          {#if settings.aiContextLevel === 'none'}
+            <div class="setting-row">
+              <div class="setting-label">
+                <span class="label-text">Warn When AI Can't See Schema</span>
+                <span class="label-hint"
+                  >Show a reminder in the AI panel that queries may be inaccurate without schema
+                  access</span
+                >
+              </div>
+              <Checkbox
+                checked={settings.aiWarnNoContext}
+                onchange={(c) => update('aiWarnNoContext', c)}
+              />
+            </div>
+          {/if}
+
+          <div class="setting-row">
+            <div class="setting-label">
+              <span class="label-text">Warn to Check AI Queries</span>
+              <span class="label-hint"
+                >Show a reminder to review AI-generated SQL before running it</span
+              >
+            </div>
+            <Checkbox
+              checked={settings.aiWarnCheckQueries}
+              onchange={(c) => update('aiWarnCheckQueries', c)}
+            />
+          </div>
+
+          <div class="setting-row setting-row--stacked">
+            <div class="setting-label">
+              <span class="label-text">Per-connection Context Level</span>
+              <span class="label-hint"
+                >Use a different context level for specific connections, e.g. "None" for
+                production</span
+              >
+            </div>
+            {#each Object.entries(settings.aiContextLevelOverrides ?? {}) as [connId, level] (connId)}
+              <div class="override-row">
+                <span class="override-name"
+                  >{connectionsStore.getById(connId)?.name ?? 'Deleted connection'}</span
+                >
+                <Select
+                  value={level}
+                  options={AI_CONTEXT_OPTIONS}
+                  onchange={(v) => setContextOverride(connId, v as AiContextLevel)}
+                  size="sm"
+                />
+                <button
+                  class="override-remove"
+                  onclick={() => setContextOverride(connId, null)}
+                  aria-label="Remove override"
+                  title="Remove override">×</button
+                >
+              </div>
+            {/each}
+            {#if overrideConnectionOptions.length > 0}
+              <div class="override-row">
+                <Select
+                  value=""
+                  options={[
+                    { value: '', label: 'Add a connection…' },
+                    ...overrideConnectionOptions,
+                  ]}
+                  onchange={(v) => {
+                    if (v) setContextOverride(v as string, settings.aiContextLevel);
+                  }}
+                  size="sm"
+                  searchable
+                />
+              </div>
+            {/if}
+          </div>
+
+          {#if settings.aiContextLevel === 'structure_and_data' || Object.values(settings.aiContextLevelOverrides ?? {}).includes('structure_and_data')}
             <div class="setting-row">
               <div class="setting-label">
                 <span class="label-text">Sample Rows</span>
@@ -1893,6 +2051,41 @@
     gap: var(--spacing-4);
     padding: var(--spacing-3) var(--spacing-4);
     border-bottom: 1px solid var(--color-border);
+  }
+
+  .setting-row--stacked {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-2);
+  }
+
+  .override-row {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-2);
+  }
+
+  .override-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-sm);
+    color: var(--color-text-primary);
+  }
+
+  .override-remove {
+    padding: 0 var(--spacing-1);
+    border: none;
+    background: none;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-md);
+    cursor: pointer;
+  }
+
+  .override-remove:hover {
+    color: var(--color-danger);
   }
 
   .setting-row:last-child {

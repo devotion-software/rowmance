@@ -15,6 +15,8 @@
   import LockIcon from '$lib/components/icons/LockIcon.svelte';
   import SegmentedControl from '$lib/components/ui/SegmentedControl.svelte';
   import Loader from '$lib/components/ui/Loader.svelte';
+  import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
+  import { rewriteGrantForUser } from '$lib/utils/userGrants';
 
   interface Props {
     connectionId: string;
@@ -86,6 +88,8 @@
   // ── Add User modal ──────────────────────────────────────────────────────────
 
   interface AddUserForm {
+    /** When set, the new user copies this user's grants ("Duplicate user"). */
+    duplicateOf?: DbUser;
     username: string;
     host: string;
     password: string;
@@ -95,6 +99,10 @@
   }
 
   let addUserForm = $state<AddUserForm | null>(null);
+  /** Grants that failed to copy in the last "Duplicate user", shown on the new user. */
+  let duplicateWarning = $state<{ username: string; host: string | null; message: string } | null>(
+    null,
+  );
   let addUserError = $state<string | null>(null);
   let addUserSaving = $state(false);
 
@@ -108,6 +116,43 @@
       canCreateRole: false,
     };
     addUserError = null;
+  }
+
+  function openDuplicateUser() {
+    if (!selectedUser) return;
+    const source = selectedUser;
+    addUserForm = {
+      duplicateOf: source,
+      username: `${source.username}_copy`,
+      host: source.host ?? '%',
+      password: '',
+      isSuperuser: source.isSuperuser,
+      canCreateDb: source.canCreateDb,
+      canCreateRole: source.canCreateRole,
+    };
+    addUserError = null;
+  }
+
+  /**
+   * Re-runs the source user's grants for the new user. Returns the statements
+   * that failed, so the user can see what wasn't copied.
+   */
+  async function copyGrants(
+    source: DbUser,
+    target: { username: string; host: string | null },
+  ): Promise<string[]> {
+    const failures: string[] = [];
+    const sourceGrants = await usersApi.getGrants(connectionId, source.username, source.host);
+    for (const grant of sourceGrants) {
+      const rewritten = rewriteGrantForUser(grant, source, target);
+      if (!rewritten) continue;
+      try {
+        await usersApi.executeGrant(connectionId, rewritten);
+      } catch (err) {
+        failures.push(`${rewritten}\n  → ${errorMessage(err)}`);
+      }
+    }
+    return failures;
   }
 
   async function submitAddUser() {
@@ -130,6 +175,24 @@
         addUserForm.canCreateDb,
         addUserForm.canCreateRole,
       );
+      const source = addUserForm.duplicateOf;
+      if (source) {
+        // The user now exists, so report grant problems without failing the whole action.
+        let failures: string[];
+        try {
+          failures = await copyGrants(source, { username: newUsername, host: newHost });
+        } catch (err) {
+          failures = [`Couldn't read ${source.username}'s grants: ${errorMessage(err)}`];
+        }
+        duplicateWarning =
+          failures.length > 0
+            ? {
+                username: newUsername,
+                host: newHost,
+                message: `${newUsername} was created, but some of ${source.username}'s grants could not be copied:\n${failures.join('\n')}`,
+              }
+            : null;
+      }
       addUserForm = null;
       isLoading = true;
       loadError = null;
@@ -383,15 +446,17 @@
     ];
   });
 
-  const availablePrivs = $derived.by(() => {
+  function privsForScope(scope: string): string[] {
     if (hostBasedUsers) {
-      if (grantScope === 'global') return MYSQL_GLOBAL_PRIVS;
-      if (grantScope === 'database') return MYSQL_DB_PRIVS;
+      if (scope === 'global') return MYSQL_GLOBAL_PRIVS;
+      if (scope === 'database') return MYSQL_DB_PRIVS;
       return MYSQL_TABLE_PRIVS;
     }
-    if (grantScope === 'schema') return PG_SCHEMA_PRIVS;
+    if (scope === 'schema') return PG_SCHEMA_PRIVS;
     return PG_TABLE_PRIVS;
-  });
+  }
+
+  const availablePrivs = $derived(privsForScope(grantScope));
 
   const builderPreviewSql = $derived.by(() => {
     if (!selectedUser || grantPrivs.size === 0) return '';
@@ -698,6 +763,14 @@
                 Edit
               </button>
               <button
+                class="action-btn"
+                disabled={isReadOnly}
+                onclick={openDuplicateUser}
+                title="Create a new user with the same grants"
+              >
+                Duplicate
+              </button>
+              <button
                 class="action-btn action-btn--danger"
                 disabled={isReadOnly}
                 onclick={handleDropUser}
@@ -709,6 +782,9 @@
 
           {#if dropError}
             <div class="inline-error">{dropError}</div>
+          {/if}
+          {#if duplicateWarning && duplicateWarning.username === selectedUser.username && duplicateWarning.host === selectedUser.host}
+            <div class="inline-error inline-error--pre">{duplicateWarning.message}</div>
           {/if}
 
           <!-- Grants section -->
@@ -733,7 +809,7 @@
             {:else}
               <div class="grants-list">
                 {#each grants as grant (grant)}
-                  <div class="grant-item mono">{grant}</div>
+                  <div class="grant-item mono"><SqlHighlight sql={grant} /></div>
                 {/each}
               </div>
             {/if}
@@ -785,7 +861,9 @@
                       grantScope = v;
                       grantDb = '';
                       grantTable = '';
-                      grantPrivs = new Set();
+                      // Keep the selected privileges that still apply in the new scope.
+                      const allowed = privsForScope(v);
+                      grantPrivs = new Set([...grantPrivs].filter((p) => allowed.includes(p)));
                     }}
                     searchable
                   />
@@ -924,10 +1002,17 @@
 <!-- ── Add User Modal ──────────────────────────────────────────────────────── -->
 {#if addUserForm}
   {@const form = addUserForm}
-  <Modal label="Add User" onbackdropclick={() => !addUserSaving && (addUserForm = null)}>
+  {@const modalTitle = form.duplicateOf ? `Duplicate ${form.duplicateOf.username}` : 'Add User'}
+  <Modal label={modalTitle} onbackdropclick={() => !addUserSaving && (addUserForm = null)}>
     <div class="modal-card">
-      <div class="modal-title">Add User</div>
+      <div class="modal-title">{modalTitle}</div>
       <div class="modal-body">
+        {#if form.duplicateOf}
+          <p class="modal-hint">
+            Creates a new user with the same privileges and role memberships as
+            <strong>{form.duplicateOf.username}</strong>. Passwords are not copied.
+          </p>
+        {/if}
         <div class="form-row">
           <label class="form-label" for="add-username">Username</label>
           <!-- svelte-ignore a11y_autofocus -->
@@ -1019,7 +1104,7 @@
           >Cancel</button
         >
         <button class="btn btn--primary" onclick={submitAddUser} disabled={addUserSaving}>
-          {addUserSaving ? 'Creating…' : 'Create User'}
+          {addUserSaving ? 'Creating…' : form.duplicateOf ? 'Duplicate User' : 'Create User'}
         </button>
       </div>
     </div>
@@ -1509,6 +1594,18 @@
     font-size: var(--font-size-xs);
   }
 
+  .inline-error--pre {
+    white-space: pre-wrap;
+    font-family: var(--font-family-mono);
+  }
+
+  .modal-hint {
+    margin: 0;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-secondary);
+    line-height: var(--line-height-normal);
+  }
+
   /* ── Grants section ─────────────────────────────────────────────────────── */
 
   .grants-section {
@@ -1585,6 +1682,7 @@
     color: var(--color-text-secondary);
     word-break: break-all;
     line-height: 1.5;
+    cursor: text;
   }
 
   /* ── Section separator ──────────────────────────────────────────────────── */

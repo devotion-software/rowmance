@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { onMount, onDestroy, untrack } from 'svelte';
   import {
     EditorView,
@@ -19,7 +20,9 @@
     type DecorationSet,
     type ViewUpdate,
   } from '@codemirror/view';
+  import { relativeLineNumbers } from '$lib/utils/relativeLineNumbers';
   import {
+    Compartment,
     EditorState,
     StateEffect,
     StateField,
@@ -51,7 +54,8 @@
   import { formatSqlText } from '$lib/utils/sqlFormat';
   import { buildDiagnosticsFromErrors } from '$lib/utils/sqlErrorHighlight';
   import type { QueryResult, ForeignKeyInfo, VirtualRelation } from '$lib/types';
-  import { executeMultiQuery, explainQuery } from '$lib/tauri/query';
+  import { executeMultiQuery, explainQuery, cancelQueryRun } from '$lib/tauri/query';
+  import { useToast } from '$lib/stores/toast.svelte';
   import { listen } from '@tauri-apps/api/event';
   import { usePanels } from '$lib/stores/panels.svelte';
   import { useConnections } from '$lib/stores/connections.svelte';
@@ -75,6 +79,7 @@
   import QueryBuilderModal from '$lib/components/editor/QueryBuilderModal.svelte';
   import { portal } from '$lib/actions/portal';
   import { queryEditorCache } from '$lib/stores/queryEditorState';
+  import { useShortcuts } from '$lib/stores/shortcuts.svelte';
   import * as savedQueriesApi from '$lib/tauri/saved_queries';
   import { savedQueriesInvalidator } from '$lib/stores/savedQueriesInvalidator.svelte';
   import { sessionAcquire, sessionRelease } from '$lib/tauri/sessions';
@@ -121,6 +126,7 @@
   const recording = useRecording();
   const revertStore = useRevert();
   const liveView = useLiveView();
+  const shortcutsStore = useShortcuts();
 
   const cached = untrack(() => (editorId ? queryEditorCache.get(editorId) : undefined));
 
@@ -197,8 +203,8 @@
         connectionId,
         `SELECT ${vars.join(', ')}`,
         selectedDatabase || null,
-        editorId,
-        undefined,
+        null,
+        editorId || null,
         'system',
       );
       if (res[0]?.error === null && res[0].rows.length > 0) {
@@ -524,6 +530,7 @@
     isResizingEditor = true;
     resizerStartY = e.clientY;
     resizerStartPct = editorHeightPct;
+    suppressTextSelection();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   }
 
@@ -1602,6 +1609,76 @@
     pendingDestructiveConfirm = null;
   }
 
+  const toast = useToast();
+
+  // ── Running and stopping queries ──────────────────────────────────────────
+
+  class RunCancelled extends Error {}
+
+  /** The id of the user query currently running, or null. Cleared by Stop. */
+  let activeRunId = $state<string | null>(null);
+
+  /**
+   * Run user SQL tagged with a run id, so Stop can cancel it on the server.
+   * Throws RunCancelled when the run was stopped, so callers drop its result.
+   */
+  async function executeUserSql(sql: string): Promise<QueryResult[]> {
+    const runId = crypto.randomUUID();
+    activeRunId = runId;
+    try {
+      const res = await executeMultiQuery(
+        connectionId,
+        sql,
+        selectedDatabase || null,
+        null,
+        // Run on this tab's pinned session so @variables etc. carry between runs.
+        editorId || null,
+        'user',
+        runId,
+      );
+      if (activeRunId !== runId) throw new RunCancelled();
+      return res;
+    } catch (err) {
+      if (activeRunId !== runId) throw new RunCancelled();
+      throw err;
+    } finally {
+      if (activeRunId === runId) activeRunId = null;
+    }
+  }
+
+  /**
+   * Stop the running query: cancel it on the server where the database supports
+   * it (MySQL/MariaDB, Postgres), and in any case stop waiting for its result.
+   */
+  async function stopQuery(): Promise<void> {
+    const runId = activeRunId;
+    if (!runId) return;
+    activeRunId = null;
+    isRunning = false;
+    results = [
+      {
+        queryId: '',
+        columns: [],
+        rows: [],
+        totalRows: null,
+        durationUs: 0,
+        affectedRows: null,
+        error: 'Query stopped.',
+      },
+    ];
+    const cancelled = await cancelQueryRun(connectionId, runId).catch(() => 0);
+    if (cancelled === 0) {
+      toast.addToast('Stopped waiting for the query. It may still finish on the server.', 'info');
+    }
+  }
+
+  function handleStopKeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || !activeRunId || e.defaultPrevented) return;
+    if (!editorPanelEl?.contains(document.activeElement)) return;
+    e.preventDefault();
+    stopQuery();
+  }
+
   async function runQuery(): Promise<void> {
     const query = sqlText.trim();
     if (!query || isRunning) return;
@@ -1612,14 +1689,7 @@
     executedStatements = statements;
     executedSql = query;
     try {
-      results = await executeMultiQuery(
-        connectionId,
-        stripLineComments(query),
-        selectedDatabase || null,
-        editorId,
-        undefined,
-        'user',
-      );
+      results = await executeUserSql(stripLineComments(query));
       if (connections.isTransactionActive(connectionId))
         connections.addTxQuery(connectionId, query);
       recording.add(query, connectionId, selectedDatabase || null);
@@ -1647,6 +1717,7 @@
         await saveQuery();
       }
     } catch (err) {
+      if (err instanceof RunCancelled) return;
       results = [
         {
           queryId: '',
@@ -1659,7 +1730,8 @@
         },
       ];
     } finally {
-      isRunning = false;
+      // A stopped run finishing late must not end a newer run's "running" state.
+      if (!activeRunId) isRunning = false;
     }
   }
 
@@ -1677,14 +1749,7 @@
     executedStatements = statements;
     executedSql = query;
     try {
-      results = await executeMultiQuery(
-        connectionId,
-        stripLineComments(query),
-        selectedDatabase || null,
-        editorId,
-        undefined,
-        'user',
-      );
+      results = await executeUserSql(stripLineComments(query));
       if (connections.isTransactionActive(connectionId))
         connections.addTxQuery(connectionId, query);
       recording.add(query, connectionId, selectedDatabase || null);
@@ -1712,6 +1777,7 @@
         await saveQuery();
       }
     } catch (err) {
+      if (err instanceof RunCancelled) return;
       results = [
         {
           queryId: '',
@@ -1724,7 +1790,8 @@
         },
       ];
     } finally {
-      isRunning = false;
+      // A stopped run finishing late must not end a newer run's "running" state.
+      if (!activeRunId) isRunning = false;
     }
   }
 
@@ -1739,14 +1806,7 @@
     executedStatements = [stmt];
     executedSql = stmt;
     try {
-      results = await executeMultiQuery(
-        connectionId,
-        stripLineComments(stmt),
-        selectedDatabase || null,
-        editorId,
-        undefined,
-        'user',
-      );
+      results = await executeUserSql(stripLineComments(stmt));
       if (connections.isTransactionActive(connectionId)) connections.addTxQuery(connectionId, stmt);
       recording.add(stmt, connectionId, selectedDatabase || null);
       if (revertStore.isRevertingConnection(connectionId) && isMutatingStatement(stmt)) {
@@ -1770,6 +1830,7 @@
         await saveQuery();
       }
     } catch (err) {
+      if (err instanceof RunCancelled) return;
       results = [
         {
           queryId: '',
@@ -1782,7 +1843,8 @@
         },
       ];
     } finally {
-      isRunning = false;
+      // A stopped run finishing late must not end a newer run's "running" state.
+      if (!activeRunId) isRunning = false;
     }
   }
 
@@ -1839,7 +1901,8 @@
         runUnderCursor();
         break;
       case 'QUERY_FORMAT':
-        formatQuery();
+        // Only the editor in the focused panel; split panels mount several.
+        if (isFocusedPanel) formatQuery();
         break;
       case 'QUERY_EXPLAIN':
         runExplain();
@@ -1913,13 +1976,6 @@
         },
       },
       {
-        key: 'Mod-Shift-f',
-        run: () => {
-          formatQuery();
-          return true;
-        },
-      },
-      {
         key: 'Alt-e',
         run: () => {
           runExplain();
@@ -1932,7 +1988,7 @@
       doc: sqlText,
       extensions: [
         buildTheme(),
-        lineNumbers(),
+        lineNumbersCompartment.of(lineNumbersExtension()),
         highlightActiveLine(),
         highlightActiveLineGutter(),
         foldGutter(),
@@ -2040,6 +2096,22 @@
     if (editorId) sessionRelease(editorId).catch(() => {});
   });
 
+  // ── Line numbers ──────────────────────────────────────────────────────────
+
+  const lineNumbersCompartment = new Compartment();
+
+  function lineNumbersExtension(): Extension {
+    return settingsStore.settings.editorRelativeLineNumbers ? relativeLineNumbers() : lineNumbers();
+  }
+
+  // Switch between absolute and relative numbers when the setting changes.
+  $effect(() => {
+    const view = editorView;
+    const ext = lineNumbersExtension();
+    if (!view) return;
+    view.dispatch({ effects: lineNumbersCompartment.reconfigure(ext) });
+  });
+
   // ── Error highlighting ────────────────────────────────────────────────────
 
   $effect(() => {
@@ -2088,6 +2160,8 @@
   });
 </script>
 
+<svelte:window onkeydowncapture={handleStopKeydown} />
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="query-editor-panel"
@@ -2098,15 +2172,26 @@
 >
   <div class="toolbar" bind:this={toolbarEl}>
     <div class="toolbar-leading" bind:this={toolbarLeadingEl}>
-      <button
-        class="run-button"
-        onclick={runQuery}
-        disabled={isRunning}
-        title="Run query (Cmd+Enter)"
-        aria-label="Run query"
-      >
-        ▶
-      </button>
+      {#if activeRunId}
+        <button
+          class="run-button run-button--stop"
+          onclick={stopQuery}
+          title="Stop query (Esc)"
+          aria-label="Stop query"
+        >
+          ■
+        </button>
+      {:else}
+        <button
+          class="run-button"
+          onclick={runQuery}
+          disabled={isRunning}
+          title="Run query (Cmd+Enter)"
+          aria-label="Run query"
+        >
+          ▶
+        </button>
+      {/if}
 
       <span class="connection-badge" title={connectionName}>
         {connectionName}
@@ -2301,7 +2386,7 @@
             }}
           >
             <span class="actions-menu-item-label"><CodeBracketsIcon size={12} />Format SQL</span>
-            <kbd>⇧F</kbd>
+            <kbd>{shortcutsStore.getShortcut('QUERY_FORMAT')}</kbd>
           </button>
           <button
             class="actions-menu-item"
@@ -2354,7 +2439,11 @@
         <span>Run Cursor</span>
       </button>
 
-      <button class="toolbar-btn" onclick={formatQuery} title="Format SQL (Cmd+Shift+F)">
+      <button
+        class="toolbar-btn"
+        onclick={formatQuery}
+        title={`Format SQL (${shortcutsStore.getShortcut('QUERY_FORMAT')})`}
+      >
         <CodeBracketsIcon size={13} />
         <span>Format</span>
       </button>
@@ -2745,6 +2834,15 @@
     cursor: pointer;
     transition: background var(--transition-fast);
     flex-shrink: 0;
+  }
+
+  .run-button--stop {
+    background: var(--color-danger);
+  }
+
+  .run-button--stop:hover {
+    background: var(--color-danger);
+    filter: brightness(1.1);
   }
 
   .run-button:hover:not(:disabled) {

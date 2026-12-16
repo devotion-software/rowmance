@@ -10,11 +10,11 @@
   import { usePanels } from '$lib/stores/panels.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { useGlobalSearchCache } from '$lib/stores/globalSearchCache.svelte';
-  import type { DbType } from '$lib/types';
   import SearchIcon from '$lib/components/icons/SearchIcon.svelte';
   import SpinnerIcon from '$lib/components/icons/SpinnerIcon.svelte';
   import FilterIcon from '$lib/components/icons/FilterIcon.svelte';
-  import MultiSelect from '$lib/components/ui/MultiSelect.svelte';
+  import SearchFilters from '$lib/components/palette/SearchFilters.svelte';
+  import { useSearchFilters, type SearchKind } from '$lib/stores/searchFilters.svelte';
   import LinkIcon from '$lib/components/icons/LinkIcon.svelte';
   import DbIcon from '$lib/components/icons/DbIcon.svelte';
   import TableIcon from '$lib/components/icons/TableIcon.svelte';
@@ -34,183 +34,16 @@
   let query = $state('');
   let selectedIndex = $state(0);
   let inputEl = $state<HTMLInputElement | undefined>(undefined);
-  type Kind = 'connection' | 'database' | 'schema' | 'table' | 'column';
-  type MatchMode = 'strict' | 'normal' | 'fuzzy';
-  type AccessFilter = 'readonly' | 'writable' | null;
-  type ConnectedFilter = 'all' | 'connected';
+  type Kind = SearchKind;
 
-  const STORAGE_KEY = 'globalSearch.filters';
-
-  function loadSaved(): Record<string, unknown> {
-    try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
-    } catch {
-      return {};
-    }
-  }
-
-  const saved = loadSaved();
-
-  let filterKinds = $state<Kind[]>((saved.filterKinds as Kind[]) ?? []);
-  let matchMode = $state<MatchMode>((saved.matchMode as MatchMode) ?? 'normal');
-  let filterDbTypes = $state<DbType[]>((saved.filterDbTypes as DbType[]) ?? []);
-  let filterAccess = $state<AccessFilter>((saved.filterAccess as AccessFilter) ?? null);
-  let filterConnected = $state<ConnectedFilter>((saved.filterConnected as ConnectedFilter) ?? 'all');
-  let filterGroups = $state<string[]>((saved.filterGroups as string[]) ?? []);
-  let filtersExpanded = $state<boolean>((saved.filtersExpanded as boolean) ?? true);
-  let excludedDbs = $state<string[]>((saved.excludedDbs as string[]) ?? []);
-  let excludedTables = $state<string[]>((saved.excludedTables as string[]) ?? []);
-  let excludeDbInput = $state('');
-  let excludeTableInput = $state('');
-
-  $effect(() => {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        filterKinds,
-        matchMode,
-        filterDbTypes,
-        filterAccess,
-        filterConnected,
-        filterGroups,
-        filtersExpanded,
-        excludedDbs,
-        excludedTables,
-      }),
-    );
-  });
-
-  const isFiltersActive = $derived(
-    filterKinds.length > 0 ||
-      matchMode !== 'normal' ||
-      filterDbTypes.length > 0 ||
-      filterAccess !== null ||
-      filterConnected !== 'all' ||
-      filterGroups.length > 0 ||
-      excludedDbs.length > 0 ||
-      excludedTables.length > 0,
-  );
+  const filters = useSearchFilters();
+  const fs = filters.state;
+  const fuseOptions = $derived(filters.fuseOptions);
 
   function clearFilters() {
-    filterKinds = [];
-    matchMode = 'normal';
-    filterDbTypes = [];
-    filterAccess = null;
-    filterConnected = 'all';
-    filterGroups = [];
-    excludedDbs = [];
-    excludedTables = [];
+    filters.clear();
     inputEl?.focus();
   }
-
-  function matchesExcludePattern(value: string, patterns: string[]): boolean {
-    const v = value.toLowerCase();
-    return patterns.some((p) => {
-      const pat = p.toLowerCase();
-      if (pat.startsWith('*') && pat.endsWith('*') && pat.length > 2) {
-        return v.includes(pat.slice(1, -1));
-      } else if (pat.startsWith('*')) {
-        return v.endsWith(pat.slice(1));
-      } else if (pat.endsWith('*')) {
-        return v.startsWith(pat.slice(0, -1));
-      }
-      return v === pat;
-    });
-  }
-
-  function addExcludeDb() {
-    const val = excludeDbInput.trim();
-    if (val && !excludedDbs.includes(val)) {
-      excludedDbs = [...excludedDbs, val];
-    }
-    excludeDbInput = '';
-  }
-
-  function addExcludeTable() {
-    const val = excludeTableInput.trim();
-    if (val && !excludedTables.includes(val)) {
-      excludedTables = [...excludedTables, val];
-    }
-    excludeTableInput = '';
-  }
-
-  function removeExcludeDb(pattern: string) {
-    excludedDbs = excludedDbs.filter((p) => p !== pattern);
-    inputEl?.focus();
-  }
-
-  function removeExcludeTable(pattern: string) {
-    excludedTables = excludedTables.filter((p) => p !== pattern);
-    inputEl?.focus();
-  }
-
-  const hasSchemaCapableConnections = $derived(
-    connections.profiles.some((p) => p.dialectInfo.hasInstanceDatabases),
-  );
-
-  const kindOptions = $derived.by<Array<{ label: string; value: Kind }>>(() => [
-    { label: 'Connections', value: 'connection' },
-    { label: 'Databases', value: 'database' },
-    ...(hasSchemaCapableConnections ? [{ label: 'Schemas', value: 'schema' as const }] : []),
-    { label: 'Tables', value: 'table' },
-    { label: 'Columns', value: 'column' },
-  ]);
-
-  const matchOptions: Array<{ label: string; value: MatchMode; title: string }> = [
-    { label: 'Strict', value: 'strict', title: 'Near-exact matches only' },
-    { label: 'Normal', value: 'normal', title: 'Balanced fuzzy matching' },
-    { label: 'Fuzzy', value: 'fuzzy', title: 'Loose matching — more results' },
-  ];
-
-  const availableDbTypes = $derived([...new Set(connections.profiles.map((p) => p.dbType))].sort());
-
-  const dbTypeOptions = $derived(
-    availableDbTypes.map((dt) => ({
-      value: dt,
-      label: connections.profiles.find((p) => p.dbType === dt)?.dialectInfo?.displayName ?? dt,
-    })),
-  );
-
-  const hasAnyGroup = $derived(connections.profiles.some((p) => p.groupId !== null));
-
-  const usedGroupIds = $derived(
-    new Set(connections.profiles.map((p) => p.groupId).filter(Boolean)),
-  );
-
-  const availableGroups = $derived(
-    connections.groups
-      .filter((g) => usedGroupIds.has(g.id))
-      .sort((a, b) => a.position - b.position),
-  );
-
-  const hasUngrouped = $derived(connections.profiles.some((p) => p.groupId === null));
-
-  const groupOptions = $derived([
-    ...availableGroups.map((g) => ({ value: g.id, label: g.name })),
-    ...(hasUngrouped ? [{ value: 'ungrouped', label: 'Ungrouped' }] : []),
-  ]);
-
-  const accessOptions: Array<{ label: string; value: AccessFilter }> = [
-    { label: 'All', value: null },
-    { label: 'Writable', value: 'writable' },
-    { label: 'Read-only', value: 'readonly' },
-  ];
-
-  const connectedOptions: Array<{ label: string; value: ConnectedFilter }> = [
-    { label: 'All', value: 'all' },
-    { label: 'Connected', value: 'connected' },
-  ];
-
-  const fuseOptions = $derived.by(() => {
-    switch (matchMode) {
-      case 'strict':
-        return { threshold: 0, distance: 0, minMatchCharLength: 1, ignoreLocation: true };
-      case 'fuzzy':
-        return { threshold: 0.6, distance: 200, minMatchCharLength: 1, ignoreLocation: true };
-      default:
-        return { threshold: 0.4, distance: 100, minMatchCharLength: 1, ignoreLocation: false };
-    }
-  });
 
   // ── Schema data ────────────────────────────────────────────────────────────
 
@@ -242,95 +75,156 @@
 
   // ── Connection-level filtering helpers ────────────────────────────────────
 
-  function matchesConnectionFilters(
-    dbType: DbType,
-    readOnly: boolean,
-    groupId: string | null,
-    connectionId: string,
-  ): boolean {
-    if (filterDbTypes.length > 0 && !filterDbTypes.includes(dbType)) return false;
-    if (filterAccess === 'readonly' && !readOnly) return false;
-    if (filterAccess === 'writable' && readOnly) return false;
-    if (filterConnected === 'connected' && !connections.activeIds.has(connectionId)) return false;
-    if (filterGroups.length > 0 && !filterGroups.includes(groupId ?? 'ungrouped')) return false;
-    return true;
+  const profileById = $derived(new Map(connections.profiles.map((p) => [p.id, p])));
+
+  /** Connection-level filters, using the live connection profile. */
+  function connectionOk(connectionId: string): boolean {
+    const p = profileById.get(connectionId);
+    if (!p) return false;
+    return filters.matchesConnection(
+      {
+        dbType: p.dbType,
+        readOnly: p.readOnly,
+        groupId: p.groupId,
+        connectionId: p.id,
+        tagIds: p.tags.map((t) => t.id),
+      },
+      connections.activeIds,
+    );
   }
 
   // ── Fuse instances ─────────────────────────────────────────────────────────
 
+  const connectionDocs = $derived(
+    connections.profiles
+      .filter((p) => connectionOk(p.id))
+      .map((p) => ({
+        kind: 'connection' as const,
+        id: p.id,
+        name: p.name,
+        dbType: p.dbType,
+        color: p.color,
+      })),
+  );
   const fuseConnections = $derived(
-    new Fuse(
-      connections.profiles
-        .filter((p) => matchesConnectionFilters(p.dbType, p.readOnly, p.groupId, p.id))
-        .map((p) => ({
-          kind: 'connection' as const,
-          id: p.id,
-          name: p.name,
-          dbType: p.dbType,
-          color: p.color,
-        })),
-      { keys: ['name', 'dbType'], includeScore: true, ...fuseOptions },
-    ),
+    new Fuse(connectionDocs, { keys: ['name', 'dbType'], includeScore: true, ...fuseOptions }),
   );
 
+  const databaseDocs = $derived(
+    databaseEntries.filter(
+      (e) => connectionOk(e.connectionId) && filters.matchesDatabase(e.database),
+    ),
+  );
   const fuseDatabases = $derived(
-    new Fuse(
-      databaseEntries.filter(
-        (e) =>
-          matchesConnectionFilters(e.connectionDbType, e.connectionReadOnly, e.connectionGroupId, e.connectionId) &&
-          !matchesExcludePattern(e.database, excludedDbs),
-      ),
-      { keys: ['database', 'connectionName'], includeScore: true, ...fuseOptions },
-    ),
+    new Fuse(databaseDocs, {
+      keys: ['database', 'connectionName'],
+      includeScore: true,
+      ...fuseOptions,
+    }),
   );
 
+  const schemaDocs = $derived(
+    schemaEntries.filter(
+      (e) => connectionOk(e.connectionId) && filters.matchesDatabase(e.instanceDb),
+    ),
+  );
   const fuseSchemas = $derived(
-    new Fuse(
-      schemaEntries.filter(
-        (e) =>
-          matchesConnectionFilters(e.connectionDbType, e.connectionReadOnly, e.connectionGroupId, e.connectionId) &&
-          !matchesExcludePattern(e.instanceDb, excludedDbs),
-      ),
-      { keys: ['schema', 'instanceDb', 'connectionName'], includeScore: true, ...fuseOptions },
-    ),
+    new Fuse(schemaDocs, {
+      keys: ['schema', 'instanceDb', 'connectionName'],
+      includeScore: true,
+      ...fuseOptions,
+    }),
   );
 
+  const tableDocs = $derived(
+    tableEntries.filter(
+      (e) =>
+        connectionOk(e.connectionId) &&
+        filters.matchesDatabase(e.database, e.instanceDb) &&
+        filters.matchesTable(e.name),
+    ),
+  );
   const fuseTables = $derived(
-    new Fuse(
-      tableEntries.filter(
-        (e) =>
-          matchesConnectionFilters(e.connectionDbType, e.connectionReadOnly, e.connectionGroupId, e.connectionId) &&
-          !matchesExcludePattern(e.database, excludedDbs) &&
-          !(e.instanceDb && matchesExcludePattern(e.instanceDb, excludedDbs)) &&
-          !matchesExcludePattern(e.name, excludedTables),
-      ),
-      { keys: ['name', 'database', 'connectionName'], includeScore: true, ...fuseOptions },
-    ),
+    new Fuse(tableDocs, {
+      keys: ['name', 'database', 'connectionName'],
+      includeScore: true,
+      ...fuseOptions,
+    }),
   );
 
-  const fuseColumns = $derived(
-    new Fuse(
-      columnEntries.filter(
-        (e) =>
-          matchesConnectionFilters(e.connectionDbType, e.connectionReadOnly, e.connectionGroupId, e.connectionId) &&
-          !matchesExcludePattern(e.database, excludedDbs) &&
-          !(e.instanceDb && matchesExcludePattern(e.instanceDb, excludedDbs)) &&
-          !matchesExcludePattern(e.table, excludedTables),
-      ),
-      { keys: ['name', 'dataType', 'table'], includeScore: true, ...fuseOptions },
+  const columnDocs = $derived(
+    columnEntries.filter(
+      (e) =>
+        connectionOk(e.connectionId) &&
+        filters.matchesDatabase(e.database, e.instanceDb) &&
+        filters.matchesTable(e.table),
     ),
   );
+  const fuseColumns = $derived(
+    new Fuse(columnDocs, {
+      keys: ['name', 'dataType', 'table'],
+      includeScore: true,
+      ...fuseOptions,
+    }),
+  );
+
+  const MAX_RESULTS = 500;
+
+  // The connection of the focused tab, if it has one; its results are listed first.
+  const currentConnectionId = $derived.by<string | null>(() => {
+    const content = panels.focusedPanel.content;
+    return 'connectionId' in content ? content.connectionId : null;
+  });
+
+  /**
+   * Fuse penalises long names and matches far from the start, so an exact
+   * substring such as "official" in "fixture_match_official" could rank below
+   * fuzzy near-misses and fall outside the result limit. Names that contain the
+   * query come first (prefix matches before the rest, shorter names first),
+   * then Fuse's own ranking. Within each of those, results from the connection
+   * the focused tab is on come first.
+   */
+  function searchRanked<T>(
+    fuse: Fuse<T>,
+    docs: T[],
+    q: string,
+    nameOf: (_doc: T) => string,
+    connectionOf: (_doc: T) => string,
+    limit = MAX_RESULTS,
+  ): T[] {
+    const ql = q.toLowerCase();
+    const current = currentConnectionId;
+    const rankConn = (d: T) => (current !== null && connectionOf(d) === current ? 0 : 1);
+    const substring = docs
+      .filter((d) => nameOf(d).toLowerCase().includes(ql))
+      .sort((a, b) => {
+        const an = nameOf(a).toLowerCase();
+        const bn = nameOf(b).toLowerCase();
+        const ap = an.startsWith(ql) ? 0 : 1;
+        const bp = bn.startsWith(ql) ? 0 : 1;
+        return rankConn(a) - rankConn(b) || ap - bp || an.length - bn.length;
+      });
+    const seen = new Set(substring);
+    const fuzzy: T[] = [];
+    for (const r of fuse.search(q)) {
+      if (substring.length + fuzzy.length >= limit) break;
+      if (!seen.has(r.item)) fuzzy.push(r.item);
+    }
+    // Array.sort is stable, so Fuse's order is kept within each connection group.
+    fuzzy.sort((a, b) => rankConn(a) - rankConn(b));
+    return [...substring, ...fuzzy].slice(0, limit);
+  }
 
   // ── Filtered results ───────────────────────────────────────────────────────
 
   const filtered = $derived.by<ResultItem[]>(() => {
     const q = query.trim();
-    const fk = filterKinds;
+    const fk = fs.kinds;
     const wantsKind = (k: Kind) => fk.length === 0 || fk.includes(k);
 
     if (!q) {
       const all: ResultItem[] = connections.profiles
-        .filter((p) => matchesConnectionFilters(p.dbType, p.readOnly, p.groupId, p.id))
+        .filter((p) => connectionOk(p.id))
         .slice(0, 5)
         .map((p) => ({
           kind: 'connection' as const,
@@ -344,19 +238,52 @@
 
     const results: ResultItem[] = [];
     if (wantsKind('connection'))
-      for (const r of fuseConnections.search(q).slice(0, 3)) results.push(r.item);
+      for (const item of searchRanked(
+        fuseConnections,
+        connectionDocs,
+        q,
+        (d) => d.name,
+        (d) => d.id,
+      ))
+        results.push(item);
     if (wantsKind('database'))
-      for (const r of fuseDatabases.search(q).slice(0, 5))
-        results.push({ kind: 'database', ...r.item });
+      for (const item of searchRanked(
+        fuseDatabases,
+        databaseDocs,
+        q,
+        (d) => d.database,
+        (d) => d.connectionId,
+      ))
+        results.push({ kind: 'database', ...item });
     if (wantsKind('schema'))
-      for (const r of fuseSchemas.search(q).slice(0, 5))
-        results.push({ kind: 'schema', ...r.item });
+      for (const item of searchRanked(
+        fuseSchemas,
+        schemaDocs,
+        q,
+        (d) => d.schema,
+        (d) => d.connectionId,
+      ))
+        results.push({ kind: 'schema', ...item });
     if (wantsKind('table'))
-      for (const r of fuseTables.search(q).slice(0, 8)) results.push({ kind: 'table', ...r.item });
+      for (const item of searchRanked(
+        fuseTables,
+        tableDocs,
+        q,
+        (d) => d.name,
+        (d) => d.connectionId,
+      ))
+        results.push({ kind: 'table', ...item });
     if (wantsKind('column'))
-      for (const r of fuseColumns.search(q).slice(0, 8))
-        results.push({ kind: 'column', ...r.item });
-    return results.slice(0, 30);
+      for (const item of searchRanked(
+        fuseColumns,
+        columnDocs,
+        q,
+        (d) => d.name,
+        (d) => d.connectionId,
+      ))
+        results.push({ kind: 'column', ...item });
+    // Everything that matches, capped only so a very broad query stays responsive.
+    return results.slice(0, MAX_RESULTS);
   });
 
   // ── Keyboard ───────────────────────────────────────────────────────────────
@@ -427,13 +354,17 @@
     }
   }
 
+  // Keep the keyboard-selected result visible as it moves through a long list.
+  let listEl = $state<HTMLUListElement | undefined>(undefined);
+  $effect(() => {
+    selectedIndex;
+    listEl?.querySelector('.result-item.selected')?.scrollIntoView({ block: 'nearest' });
+  });
+
   $effect(() => {
     query;
-    filterKinds;
-    filterDbTypes;
-    filterAccess;
-    filterConnected;
-    filterGroups;
+    // Any filter change resets the highlighted result.
+    JSON.stringify(fs);
     selectedIndex = 0;
   });
 
@@ -553,7 +484,7 @@
           <SpinnerIcon width={13} height={13} strokeWidth={2} class="spin" />
         </span>
       {/if}
-      {#if isFiltersActive}
+      {#if filters.isActive}
         <button
           class="search-action-btn"
           onclick={clearFilters}
@@ -565,165 +496,25 @@
       {/if}
       <button
         class="search-action-btn search-action-btn--icon"
-        class:active={filtersExpanded}
-        class:has-filters={isFiltersActive && !filtersExpanded}
+        class:active={fs.expanded}
+        class:has-filters={filters.isActive && !fs.expanded}
         onclick={() => {
-          filtersExpanded = !filtersExpanded;
+          fs.expanded = !fs.expanded;
           inputEl?.focus();
         }}
         type="button"
-        title={filtersExpanded ? 'Hide filters' : 'Show filters'}
-        aria-expanded={filtersExpanded}
+        title={fs.expanded ? 'Hide filters' : 'Show filters'}
+        aria-expanded={fs.expanded}
       >
         <FilterIcon width={13} height={13} strokeWidth={2} />
       </button>
     </div>
 
-    {#if filtersExpanded}
-      <div class="filter-row filter-row--selects">
-        <div class="filter-group">
-          <span class="filter-label">Type</span>
-          <MultiSelect
-            bind:values={filterKinds}
-            options={kindOptions}
-            aria-label="Filter by type"
-            size="xs"
-            placeholder="All"
-          />
-        </div>
-        <div class="filter-group">
-          <span class="filter-label">DB</span>
-          <MultiSelect
-            bind:values={filterDbTypes}
-            options={dbTypeOptions}
-            aria-label="Filter by database type"
-            size="xs"
-            placeholder="All"
-            searchable={dbTypeOptions.length > 8}
-          />
-        </div>
-        {#if hasAnyGroup}
-          <div class="filter-group">
-            <span class="filter-label">Folder</span>
-            <MultiSelect
-              bind:values={filterGroups}
-              options={groupOptions}
-              aria-label="Filter by folder"
-              size="xs"
-              placeholder="All"
-              searchable={groupOptions.length > 8}
-            />
-          </div>
-        {/if}
-      </div>
-
-      <div class="filter-row">
-        <div role="group" aria-label="Filter by access" class="filter-group">
-          {#each accessOptions as opt}
-            <button
-              class="filter-chip"
-              class:active={filterAccess === opt.value}
-              onclick={() => {
-                filterAccess = opt.value;
-                inputEl?.focus();
-              }}
-              type="button">{opt.label}</button
-            >
-          {/each}
-        </div>
-        <div role="group" aria-label="Filter by connection status" class="filter-group filter-group--right">
-          {#each connectedOptions as opt}
-            <button
-              class="filter-chip"
-              class:active={filterConnected === opt.value}
-              onclick={() => {
-                filterConnected = opt.value;
-                inputEl?.focus();
-              }}
-              type="button">{opt.label}</button
-            >
-          {/each}
-        </div>
-        <div role="group" aria-label="Match strictness" class="filter-group filter-group--right">
-          {#each matchOptions as opt}
-            <button
-              class="filter-chip filter-chip--match"
-              class:active={matchMode === opt.value}
-              onclick={() => {
-                matchMode = opt.value;
-                inputEl?.focus();
-              }}
-              tabindex="0"
-              type="button"
-              title={opt.title}>{opt.label}</button
-            >
-          {/each}
-        </div>
-      </div>
-
-      <div class="filter-row filter-row--exclude">
-        <div class="exclude-group">
-          <span class="filter-label">Exclude DBs</span>
-          <div class="exclude-chips">
-            {#each excludedDbs as pattern}
-              <span class="exclude-chip">
-                {pattern}<button
-                  class="exclude-chip-remove"
-                  onclick={() => removeExcludeDb(pattern)}
-                  type="button"
-                  aria-label="Remove {pattern}">×</button
-                >
-              </span>
-            {/each}
-            <input
-              class="exclude-input"
-              type="text"
-              placeholder="e.g. sys, tmp_*"
-              bind:value={excludeDbInput}
-              onkeydown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  addExcludeDb();
-                }
-              }}
-              onblur={addExcludeDb}
-              aria-label="Add database exclusion pattern"
-            />
-          </div>
-        </div>
-        <div class="exclude-group exclude-group--right">
-          <span class="filter-label">Exclude Tables</span>
-          <div class="exclude-chips">
-            {#each excludedTables as pattern}
-              <span class="exclude-chip">
-                {pattern}<button
-                  class="exclude-chip-remove"
-                  onclick={() => removeExcludeTable(pattern)}
-                  type="button"
-                  aria-label="Remove {pattern}">×</button
-                >
-              </span>
-            {/each}
-            <input
-              class="exclude-input"
-              type="text"
-              placeholder="e.g. _*, tmp_*"
-              bind:value={excludeTableInput}
-              onkeydown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  addExcludeTable();
-                }
-              }}
-              onblur={addExcludeTable}
-              aria-label="Add table exclusion pattern"
-            />
-          </div>
-        </div>
-      </div>
+    {#if filters.state.expanded}
+      <SearchFilters onrefocus={() => inputEl?.focus()} />
     {/if}
 
-    <ul id="global-search-list" class="results-list" role="listbox">
+    <ul id="global-search-list" class="results-list" role="listbox" bind:this={listEl}>
       {#each groupedItems as { item, showCategory, index } (index)}
         {#if showCategory}
           <li class="category-label" role="presentation">
@@ -907,71 +698,6 @@
   :global(.spin) {
     animation: spin 0.8s linear infinite;
   }
-
-  .filter-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--spacing-2);
-    padding: var(--spacing-2) var(--spacing-4);
-    border-bottom: 1px solid var(--color-border);
-    flex-shrink: 0;
-  }
-
-  .filter-group {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-1);
-  }
-
-  .filter-group--right {
-    border-left: 1px solid var(--color-border);
-    padding-left: var(--spacing-2);
-  }
-
-  .filter-row--selects {
-    justify-content: flex-start;
-    flex-wrap: wrap;
-    gap: var(--spacing-3);
-  }
-
-  .filter-label {
-    font-size: var(--font-size-xs);
-    color: var(--color-text-disabled);
-    font-weight: var(--font-weight-semibold);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    margin-right: 2px;
-  }
-
-  .filter-chip {
-    padding: 2px var(--spacing-2);
-    border-radius: var(--radius-md);
-    border: 1px solid var(--color-border);
-    background: transparent;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-xs);
-    font-family: var(--font-family-ui);
-    cursor: pointer;
-    transition:
-      background var(--transition-fast),
-      color var(--transition-fast),
-      border-color var(--transition-fast);
-    line-height: 1.6;
-  }
-
-  .filter-chip:hover {
-    background: var(--color-bg-hover);
-    color: var(--color-text-primary);
-    border-color: var(--color-border-strong);
-  }
-
-  .filter-chip.active {
-    background: color-mix(in srgb, var(--color-accent) 15%, transparent);
-    color: var(--color-accent);
-    border-color: color-mix(in srgb, var(--color-accent) 40%, transparent);
-  }
-
   .results-list {
     flex: 1;
     overflow-y: auto;
@@ -1069,84 +795,5 @@
     font-size: var(--font-size-sm);
     color: var(--color-text-muted);
     font-style: italic;
-  }
-
-  .filter-row--exclude {
-    align-items: flex-start;
-    gap: var(--spacing-3);
-  }
-
-  .exclude-group {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--spacing-1);
-    flex: 1;
-    min-width: 0;
-  }
-
-  .exclude-group--right {
-    border-left: 1px solid var(--color-border);
-    padding-left: var(--spacing-3);
-  }
-
-  .exclude-chips {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 3px;
-    flex: 1;
-    min-width: 0;
-  }
-
-  .exclude-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    padding: 1px 4px 1px 6px;
-    border-radius: var(--radius-md);
-    background: color-mix(in srgb, var(--color-accent) 12%, transparent);
-    border: 1px solid color-mix(in srgb, var(--color-accent) 30%, transparent);
-    color: var(--color-accent);
-    font-size: var(--font-size-xs);
-    font-family: var(--font-family-mono);
-    white-space: nowrap;
-  }
-
-  .exclude-chip-remove {
-    background: transparent;
-    border: none;
-    color: inherit;
-    cursor: pointer;
-    font-size: 11px;
-    line-height: 1;
-    padding: 0 1px;
-    opacity: 0.7;
-    display: flex;
-    align-items: center;
-  }
-
-  .exclude-chip-remove:hover {
-    opacity: 1;
-  }
-
-  .exclude-input {
-    background: transparent;
-    border: none;
-    border-bottom: 1px solid var(--color-border);
-    color: var(--color-text-primary);
-    font-size: var(--font-size-xs);
-    font-family: var(--font-family-mono);
-    outline: none;
-    padding: 1px 2px;
-    min-width: 80px;
-    max-width: 120px;
-  }
-
-  .exclude-input::placeholder {
-    color: var(--color-text-disabled);
-  }
-
-  .exclude-input:focus {
-    border-bottom-color: var(--color-accent);
   }
 </style>

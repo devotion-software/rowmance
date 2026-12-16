@@ -4,6 +4,7 @@
   Handles horizontal resize of both sidebars via pointer-drag.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { onMount, untrack } from 'svelte';
   import { slide, fade } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
@@ -13,11 +14,17 @@
   import StatusBar from './StatusBar.svelte';
   import StatusBarContextMenu from './StatusBarContextMenu.svelte';
   import Toast from '$lib/components/ui/Toast.svelte';
+  import RelationTargetMenu from '$lib/components/relations/RelationTargetMenu.svelte';
   import OnboardingTip from '$lib/components/ui/OnboardingTip.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
   import { useToast } from '$lib/stores/toast.svelte';
   import { usePanels, dirtyKeyForContent, sameContent } from '$lib/stores/panels.svelte';
   import { clearTablePendingState } from '$lib/components/table/TableBrowser.svelte';
+  import {
+    closeConfirmEnabled,
+    closeConfirmSettingKeys,
+    dontAskAgainLabel,
+  } from '$lib/utils/closeConfirm';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
   import { useShortcuts } from '$lib/stores/shortcuts.svelte';
   import { useConnections } from '$lib/stores/connections.svelte';
@@ -46,6 +53,11 @@
   import { queryEditorCache } from '$lib/stores/queryEditorState';
   import { listen } from '@tauri-apps/api/event';
   import { getVersion } from '@tauri-apps/api/app';
+  import {
+    combineReleaseNotes,
+    takeVersionChange,
+    type GithubRelease,
+  } from '$lib/utils/releaseNotes';
   import { invoke } from '@tauri-apps/api/core';
   import { open as openFileDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
   import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
@@ -261,56 +273,30 @@
     fromVersion: string | undefined,
     toVersion: string,
   ): Promise<string> {
-    if (!fromVersion) {
-      const r = await fetch(
-        `https://api.github.com/repos/joe-herbert/rowmance/releases/tags/v${toVersion}`,
-        { headers: { Accept: 'application/vnd.github+json' } },
-      );
-      const data = r.ok ? ((await r.json()) as { body?: string }) : null;
-      return data?.body?.trim() || '';
-    }
-
-    const r = await fetch(`https://api.github.com/repos/joe-herbert/rowmance/releases`, {
-      headers: { Accept: 'application/vnd.github+json' },
-    });
+    const r = await fetch(
+      `https://api.github.com/repos/joe-herbert/rowmance/releases?per_page=100`,
+      { headers: { Accept: 'application/vnd.github+json' } },
+    );
     if (!r.ok) return '';
-    const releases = (await r.json()) as { tag_name: string; body?: string }[];
-
-    // Releases come back newest-first; collect everything after the version we
-    // updated from, up to and including the version we updated to.
-    const skipped: string[] = [];
-    for (const release of releases) {
-      if (release.tag_name === `v${fromVersion}`) break;
-      const body = release.body?.trim();
-      if (body) skipped.push(body);
-    }
-    return skipped.join('\n\n---\n\n');
+    return combineReleaseNotes((await r.json()) as GithubRelease[], fromVersion, toVersion);
   }
 
   onMount(() => {
     shortcutsStore.load(settings.shortcutPreset);
 
-    const stored = localStorage.getItem('rowmance:pending-release-notes');
-    if (stored) {
-      localStorage.removeItem('rowmance:pending-release-notes');
-      try {
-        const { fromVersion, toVersion } = JSON.parse(stored) as {
-          fromVersion?: string;
-          toVersion: string;
-        };
-        if (toVersion) {
-          fetchCombinedReleaseNotes(fromVersion, toVersion)
-            .then((notes) => {
-              panelStore.openInFocused({ kind: 'release_notes', version: toVersion, notes });
-            })
-            .catch(() => {
-              panelStore.openInFocused({ kind: 'release_notes', version: toVersion, notes: '' });
-            });
-        }
-      } catch {
-        /* ignore malformed entry */
-      }
-    }
+    // Show What's New when the app now runs a newer version than last time,
+    // covering every release in between (e.g. after skipping a few updates).
+    getVersion()
+      .then((current) => {
+        const change = takeVersionChange(current);
+        if (!change) return;
+        fetchCombinedReleaseNotes(change.fromVersion, change.toVersion)
+          .catch(() => '')
+          .then((notes) => {
+            panelStore.openInFocused({ kind: 'release_notes', version: change.toVersion, notes });
+          });
+      })
+      .catch(() => {});
 
     function runUpdateCheck() {
       updaterApi
@@ -457,7 +443,8 @@
       }
       await updaterApi.updaterInstall();
     } catch {
-      localStorage.removeItem('rowmance:pending-release-notes');
+      // Keep the marker: the update may have been installed even if relaunching
+      // failed. If it wasn't, the version is unchanged and nothing is shown.
       installing = false;
     }
   }
@@ -473,6 +460,7 @@
     dragging = target;
     dragStartX = event.clientX;
     dragStartWidth = target === 'left' ? leftWidth : rightWidth;
+    suppressTextSelection();
     (event.target as HTMLElement).setPointerCapture(event.pointerId);
   }
 
@@ -539,10 +527,16 @@
       settingsStore.set('showSystemItems', !settingsStore.settings.showSystemItems);
     if (action === 'PANEL_CLOSE') {
       const focused = panelStore.focusedPanel.content;
-      const dKey = dirtyKeyForContent(focused);
+      const dKey = dirtyKeyForContent(focused, panelStore.focusedItemId);
       if (dKey && panelStore.isItemDirty(dKey)) {
-        confirmCloseFocused = true;
-        confirmCloseFocusedKey = dKey;
+        if (closeConfirmEnabled(focused, settings)) {
+          confirmCloseFocused = true;
+          confirmCloseFocusedKey = dKey;
+        } else {
+          clearTablePendingState(dKey);
+          panelStore.setItemDirty(dKey, false);
+          panelStore.closeFocusedItem();
+        }
       } else {
         panelStore.closeFocusedItem();
       }
@@ -589,6 +583,16 @@
         requestAnimationFrame(() => document.dispatchEvent(new CustomEvent('focus-schema-tree')));
       } else {
         document.dispatchEvent(new CustomEvent('focus-schema-tree'));
+      }
+    }
+    if (action === 'REVEAL_IN_TREE') {
+      const reveal = () => document.dispatchEvent(new CustomEvent('reveal-in-schema-tree'));
+      if (!leftVisible) {
+        leftVisible = true;
+        settingsStore.set('leftSidebarVisible', true);
+        requestAnimationFrame(reveal);
+      } else {
+        reveal();
       }
     }
     if (action === 'TOGGLE_READ_ONLY' && activeConnection)
@@ -1416,11 +1420,17 @@
 {#if confirmCloseFocused}
   <ConfirmDialog
     title="Close tab"
-    message="This table has unsaved changes. Close anyway?"
+    message="This tab has unsaved changes. Close anyway?"
     confirmText="Close"
     cancelText="Cancel"
     danger={true}
-    onconfirm={() => {
+    dontAskAgainLabel={dontAskAgainLabel([panelStore.focusedPanel.content])}
+    onconfirm={(dontAsk) => {
+      if (dontAsk) {
+        for (const key of closeConfirmSettingKeys([panelStore.focusedPanel.content])) {
+          settingsStore.set(key, false);
+        }
+      }
       if (confirmCloseFocusedKey) {
         clearTablePendingState(confirmCloseFocusedKey);
         panelStore.setItemDirty(confirmCloseFocusedKey, false);
@@ -1437,6 +1447,7 @@
 {/if}
 
 <Toast />
+<RelationTargetMenu />
 <OnboardingTip />
 
 {#if paletteOpen}

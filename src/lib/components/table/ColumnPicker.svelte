@@ -3,6 +3,7 @@
   Clicking outside the panel calls onClose.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { onMount, tick } from 'svelte';
   import type { ColumnMeta } from '$lib/types';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
@@ -104,6 +105,7 @@
     }
 
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
 
     return () => {

@@ -29,8 +29,9 @@
 </script>
 
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { untrack, tick } from 'svelte';
-  import { executeQuery, executeSelection, saveTableChanges } from '$lib/tauri/query';
+  import { executeSelection, saveTableChanges } from '$lib/tauri/query';
   import Loader from '$lib/components/ui/Loader.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import type { RowChange, RowDelete } from '$lib/tauri/query';
@@ -43,7 +44,7 @@
     type RevertColumnChange,
   } from '$lib/stores/revert.svelte';
   import { useCellSelection } from '$lib/stores/cellSelection.svelte';
-  import { usePanels } from '$lib/stores/panels.svelte';
+  import { usePanels, dirtyKeyForContent } from '$lib/stores/panels.svelte';
   import { useVirtualRelations } from '$lib/stores/virtualRelations.svelte';
   import VirtualRelationModal from '$lib/components/relations/VirtualRelationModal.svelte';
   import PolymorphicVirtualRelationModal from '$lib/components/relations/PolymorphicVirtualRelationModal.svelte';
@@ -57,6 +58,10 @@
   } from '$lib/types';
   import { errorMessage } from '$lib/utils/errors';
   import { fetchTableSnapshot } from '$lib/utils/tableSnapshot';
+  import { relationTargets, type RelationTarget } from '$lib/utils/relationTargets';
+  import { buildRevertSql } from '$lib/utils/revertSql';
+  import { openRelationTarget, fetchRelationQuickView } from '$lib/utils/relationNav';
+  import { pickRelationTarget } from '$lib/stores/relationPicker.svelte';
   import { useLiveView } from '$lib/stores/liveView.svelte';
   import DataTable, {
     type PageInfo,
@@ -78,6 +83,7 @@
   import SqlImportModal from '$lib/components/table/SqlImportModal.svelte';
   import PkFilterModal from '$lib/components/table/PkFilterModal.svelte';
   import GoToRowModal from '$lib/components/table/GoToRowModal.svelte';
+  import GoToColumnModal from '$lib/components/table/GoToColumnModal.svelte';
   import SqlPreviewModal from '$lib/components/table/SqlPreviewModal.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
@@ -101,6 +107,7 @@
   import ChevronIcon from '$lib/components/icons/ChevronIcon.svelte';
   import HashIcon from '$lib/components/icons/HashIcon.svelte';
   import TableColumnsIcon from '$lib/components/icons/TableColumnsIcon.svelte';
+  import EyeOffIcon from '$lib/components/icons/EyeOffIcon.svelte';
   import PlusIcon from '$lib/components/icons/PlusIcon.svelte';
   import SpinnerIcon from '$lib/components/icons/SpinnerIcon.svelte';
   import DotsIcon from '$lib/components/icons/DotsIcon.svelte';
@@ -177,6 +184,7 @@
     }
 
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
@@ -233,6 +241,7 @@
     }),
   );
   let showFilterEditor = $state(false);
+  let filterEditorInitialMode = $state<'builder' | 'sql' | undefined>(undefined);
   let filterButtonEl = $state<HTMLButtonElement | null>(null);
   let filterEditorTop = $state(0);
   let filterEditorLeft = $state(0);
@@ -275,7 +284,12 @@
 
   // ── Pending changes ───────────────────────────────────────────────────────
 
-  const _pendingKey = untrack(() => `${connectionId}:${database}:${table}`);
+  // Per tab, so two copies of the same table don't share unsaved edits or new rows.
+  const _pendingKey = untrack(
+    () =>
+      dirtyKeyForContent({ kind: 'table_browser', connectionId, database, table }, itemId) ??
+      `${connectionId}:${database}:${table}`,
+  );
   const _restoredPending = untrack(() => tablePendingState.get(_pendingKey) ?? null);
 
   let pendingChanges = $state<Map<string, Map<string, CellValue>>>(
@@ -379,8 +393,15 @@
   let noPkWarnDismissed = $state(localStorage.getItem(NO_PK_WARN_KEY) === 'true');
   let connectionReadOnly = $derived(connections.getById(connectionId)?.readOnly ?? false);
 
+  // False when the last load couldn't read the column metadata: the PK flags are
+  // then unknown, so don't claim the table has no primary key.
+  let schemaLoaded = $state(true);
+
   const tableHasNoPk = $derived(
-    result !== null && result.columns.length > 0 && result.columns.every((c) => !c.isPrimaryKey),
+    schemaLoaded &&
+      result !== null &&
+      result.columns.length > 0 &&
+      result.columns.every((c) => !c.isPrimaryKey),
   );
 
   const showNoPkWarning = $derived(tableHasNoPk && !connectionReadOnly && !noPkWarnDismissed);
@@ -431,44 +452,6 @@
     pendingDeletedRows = new Map();
     addRowTrigger = 0;
     tableKey++;
-  }
-
-  function buildRevertSql(db: string, tbl: string, rows: RevertRowChange[]): string {
-    const d = connections.getById(connectionId)?.dialectInfo;
-    const q = (name: string) => (d ? dialectQi(name, d) : `\`${name}\``);
-    const v = (val: unknown) => (d ? dialectFmtVal(val, d) : String(val ?? 'NULL'));
-    const target = d?.usesSchema ? `${q(db)}.${q(tbl)}` : q(tbl);
-    const lines: string[] = [];
-    for (const row of rows) {
-      if (row.operation === 'update') {
-        const set = row.columnChanges
-          .map((c) => `${q(c.column)} = ${v(c.previousValue)}`)
-          .join(', ');
-        const where = Object.entries(row.pkValues)
-          .map(([c, val]) => (val === null ? `${q(c)} IS NULL` : `${q(c)} = ${v(val)}`))
-          .join(' AND ');
-        if (set && where) lines.push(`UPDATE ${target} SET ${set} WHERE ${where};`);
-      } else if (row.operation === 'insert') {
-        const pkEntries = Object.entries(row.pkValues);
-        let where: string;
-        if (pkEntries.length > 0) {
-          where = pkEntries
-            .map(([c, val]) => (val === null ? `${q(c)} IS NULL` : `${q(c)} = ${v(val)}`))
-            .join(' AND ');
-        } else {
-          where = row.columnChanges
-            .filter((c) => c.newValue !== undefined && c.newValue !== null)
-            .map((c) => `${q(c.column)} = ${v(c.newValue)}`)
-            .join(' AND ');
-        }
-        if (where) lines.push(`DELETE FROM ${target} WHERE ${where};`);
-      } else if (row.operation === 'delete') {
-        const cols = row.columnChanges.map((c) => q(c.column)).join(', ');
-        const values = row.columnChanges.map((c) => v(c.previousValue)).join(', ');
-        lines.push(`INSERT INTO ${target} (${cols}) VALUES (${values});`);
-      }
-    }
-    return lines.join('\n');
   }
 
   function buildChangesSql(
@@ -659,7 +642,12 @@
       }
       if (changesSql) recording.add(changesSql, connectionId, database);
       if (revertRows.length > 0 && revertStore.isRevertingConnection(connectionId)) {
-        const revertSql = buildRevertSql(database, table, revertRows);
+        const revertSql = buildRevertSql(
+          database,
+          table,
+          revertRows,
+          connections.getById(connectionId)?.dialectInfo ?? defaultDialectInfo,
+        );
         revertStore.add({
           id: crypto.randomUUID(),
           source: 'table',
@@ -849,7 +837,8 @@
     }));
   });
 
-  function openFilterEditor(): void {
+  function openFilterEditor(mode?: 'builder' | 'sql'): void {
+    filterEditorInitialMode = mode;
     if (filterButtonEl) {
       const rect = filterButtonEl.getBoundingClientRect();
       filterEditorTop = rect.bottom + 4;
@@ -1001,6 +990,7 @@
       });
       foreignKeys = snapshot.foreignKeys;
       unfilteredTotal = snapshot.unfilteredTotal;
+      schemaLoaded = snapshot.schemaLoaded;
       if (snapshot.error) {
         error = snapshot.error;
         result = null;
@@ -1085,6 +1075,18 @@
 
   const currentColumns = $derived<ColumnMeta[]>(result?.columns ?? []);
 
+  // Relation flags are set when the data loads; re-check virtual relations here
+  // so one added from this tab makes its column navigable straight away.
+  const tableColumns = $derived<ColumnMeta[]>(
+    currentColumns.map((col) =>
+      col.isForeignKey ||
+      (!vrStore.hasForwardFrom(connectionId, database, table, col.name) &&
+        !vrStore.hasPolymorphicValueColumn(connectionId, database, table, col.name))
+        ? col
+        : { ...col, isForeignKey: true },
+    ),
+  );
+
   // ── Export state ───────────────────────────────────────────────────────────
 
   let exportTableName = $state('');
@@ -1144,6 +1146,7 @@
   let showSqlImport = $state(false);
   let showPkFilterModal = $state(false);
   let showGoToRowModal = $state(false);
+  let showGoToColumnModal = $state(false);
   let dataTableRef = $state<DataTable | null>(null);
   let importSource = $state<'file' | 'clipboard'>('file');
   let addRowTrigger = $state(0);
@@ -1356,108 +1359,35 @@
     });
   }
 
-  function isForeignKeyNavigable(
+  function cellRelationTargets(
     colName: string,
-    value: CellValue,
     rowContext: Record<string, CellValue>,
-  ): boolean {
-    if (foreignKeys.some((f) => f.columns.includes(colName))) return true;
-    if (vrStore.forwardFrom({ connectionId, database, table, column: colName }).length > 0)
-      return true;
-    const pvr = vrStore.findPolymorphicForValueColumn(connectionId, database, table, colName);
-    if (pvr) {
-      const typeValue = String(rowContext[pvr.typeColumn] ?? '');
-      return pvr.mappings.some((m) => m.typeValue === typeValue);
-    }
-    return false;
+  ): RelationTarget[] {
+    return relationTargets(
+      { connectionId, database, table, column: colName, row: rowContext },
+      foreignKeys,
+      vrStore.relations,
+      vrStore.polymorphicRelations,
+    );
   }
 
+  function isForeignKeyNavigable(
+    colName: string,
+    _value: CellValue,
+    rowContext: Record<string, CellValue>,
+  ): boolean {
+    return cellRelationTargets(colName, rowContext).length > 0;
+  }
+
+  // A column can link to several places (FK + virtual relations); with more than
+  // one, a menu asks which to follow.
   async function handleForeignKeyClick(
     colName: string,
     value: CellValue,
     rowContext: Record<string, CellValue>,
   ): Promise<void> {
-    const fk = foreignKeys.find((f) => f.columns.includes(colName));
-    if (fk) {
-      const colIdx = fk.columns.indexOf(colName);
-      const refCol = fk.referencedColumns[colIdx];
-      if (!refCol) return;
-      const quotedCol = quoteIdentifier(refCol);
-      let filter: string;
-      if (typeof value === 'number' || typeof value === 'boolean') {
-        filter = `${quotedCol} = ${value}`;
-      } else {
-        const escaped = String(value).replace(/'/g, "''");
-        filter = `${quotedCol} = '${escaped}'`;
-      }
-      panelStore.openInFocused({
-        kind: 'table_browser',
-        connectionId,
-        database,
-        table: fk.referencedTable,
-        initialFilter: filter,
-      });
-      return;
-    }
-
-    // Check virtual relations
-    const vr = vrStore.forwardFrom({ connectionId, database, table, column: colName })[0];
-    if (vr) {
-      const targetConnId = vr.to.connectionId;
-      const targetDb = vr.to.database;
-      if (!connections.isActive(targetConnId)) {
-        await connections.connect(targetConnId);
-      }
-      const targetDialect = connections.getById(targetConnId)?.dialectInfo;
-      const quotedCol = targetDialect
-        ? dialectQi(vr.to.column, targetDialect)
-        : `\`${vr.to.column}\``;
-      let filter: string;
-      if (typeof value === 'number' || typeof value === 'boolean') {
-        filter = `${quotedCol} = ${value}`;
-      } else {
-        const escaped = String(value).replace(/'/g, "''");
-        filter = `${quotedCol} = '${escaped}'`;
-      }
-      panelStore.openInFocused({
-        kind: 'table_browser',
-        connectionId: targetConnId,
-        database: targetDb,
-        table: vr.to.table,
-        initialFilter: filter,
-      });
-      return;
-    }
-
-    // Check polymorphic virtual relations
-    const pvr = vrStore.findPolymorphicForValueColumn(connectionId, database, table, colName);
-    if (pvr) {
-      const typeValue = String(rowContext[pvr.typeColumn] ?? '');
-      const mapping = pvr.mappings.find((m) => m.typeValue === typeValue);
-      if (!mapping) return;
-      const targetConnId = mapping.to.connectionId;
-      if (!connections.isActive(targetConnId)) {
-        await connections.connect(targetConnId);
-      }
-      const targetDialect2 = connections.getById(targetConnId)?.dialectInfo;
-      const quotedCol = targetDialect2
-        ? dialectQi(mapping.to.column, targetDialect2)
-        : `\`${mapping.to.column}\``;
-      let filter: string;
-      if (typeof value === 'number' || typeof value === 'boolean') {
-        filter = `${quotedCol} = ${value}`;
-      } else {
-        const escaped = String(value).replace(/'/g, "''");
-        filter = `${quotedCol} = '${escaped}'`;
-      }
-      panelStore.openInFocused({
-        kind: 'table_browser',
-        connectionId: targetConnId,
-        database: mapping.to.database,
-        table: mapping.to.table,
-        initialFilter: filter,
-      });
-    }
+    const target = await pickRelationTarget(cellRelationTargets(colName, rowContext));
+    if (target) await openRelationTarget(target, value);
   }
 
   async function handleForeignKeyQuickView(
@@ -1465,114 +1395,9 @@
     value: CellValue,
     rowContext: Record<string, CellValue>,
   ): Promise<QuickViewData | null> {
-    const fk = foreignKeys.find((f) => f.columns.includes(colName));
-    if (fk) {
-      const colIdx = fk.columns.indexOf(colName);
-      const refCol = fk.referencedColumns[colIdx];
-      if (!refCol) return null;
-      const fkTarget = dialect?.usesSchema
-        ? `${quoteIdentifier(database)}.${quoteIdentifier(fk.referencedTable)}`
-        : quoteIdentifier(fk.referencedTable);
-      const quotedCol = quoteIdentifier(refCol);
-      let whereVal: string;
-      if (typeof value === 'number' || typeof value === 'boolean') {
-        whereVal = String(value);
-      } else {
-        const escaped = String(value).replace(/'/g, "''");
-        whereVal = `'${escaped}'`;
-      }
-      const sql = `SELECT * FROM ${fkTarget} WHERE ${quotedCol} = ${whereVal}`;
-      try {
-        const queryResult = await executeQuery(connectionId, sql, 1, 1, database, instanceDb);
-        if (queryResult.error) return null;
-        return {
-          tableName: fk.referencedTable,
-          refColumn: refCol,
-          refValue: value,
-          columns: queryResult.columns,
-          row: queryResult.rows[0] ?? null,
-        };
-      } catch {
-        return null;
-      }
-    }
-
-    // Check virtual relations
-    const vr = vrStore.forwardFrom({ connectionId, database, table, column: colName })[0];
-    if (vr) {
-      const targetConnId = vr.to.connectionId;
-      if (!connections.isActive(targetConnId)) {
-        await connections.connect(targetConnId);
-      }
-      const targetDialectQv = connections.getById(targetConnId)?.dialectInfo;
-      const qQv = (name: string) =>
-        targetDialectQv ? dialectQi(name, targetDialectQv) : `\`${name}\``;
-      const quotedDb = qQv(vr.to.database);
-      const quotedTable = qQv(vr.to.table);
-      const quotedCol = qQv(vr.to.column);
-      let whereVal: string;
-      if (typeof value === 'number' || typeof value === 'boolean') {
-        whereVal = String(value);
-      } else {
-        const escaped = String(value).replace(/'/g, "''");
-        whereVal = `'${escaped}'`;
-      }
-      const sql = `SELECT * FROM ${quotedDb}.${quotedTable} WHERE ${quotedCol} = ${whereVal}`;
-      try {
-        const queryResult = await executeQuery(targetConnId, sql, 1, 1);
-        if (queryResult.error) return null;
-        return {
-          tableName: vr.to.table,
-          refColumn: vr.to.column,
-          refValue: value,
-          columns: queryResult.columns,
-          row: queryResult.rows[0] ?? null,
-        };
-      } catch {
-        return null;
-      }
-    }
-
-    // Check polymorphic virtual relations
-    const pvr = vrStore.findPolymorphicForValueColumn(connectionId, database, table, colName);
-    if (pvr) {
-      const typeValue = String(rowContext[pvr.typeColumn] ?? '');
-      const mapping = pvr.mappings.find((m) => m.typeValue === typeValue);
-      if (!mapping) return null;
-      const targetConnId = mapping.to.connectionId;
-      if (!connections.isActive(targetConnId)) {
-        await connections.connect(targetConnId);
-      }
-      const targetDialectPv = connections.getById(targetConnId)?.dialectInfo;
-      const q = (name: string) =>
-        targetDialectPv ? dialectQi(name, targetDialectPv) : `\`${name}\``;
-      const quotedDb = q(mapping.to.database);
-      const quotedTable = q(mapping.to.table);
-      const quotedCol = q(mapping.to.column);
-      let whereVal: string;
-      if (typeof value === 'number' || typeof value === 'boolean') {
-        whereVal = String(value);
-      } else {
-        const escaped = String(value).replace(/'/g, "''");
-        whereVal = `'${escaped}'`;
-      }
-      const sql = `SELECT * FROM ${quotedDb}.${quotedTable} WHERE ${quotedCol} = ${whereVal}`;
-      try {
-        const queryResult = await executeQuery(targetConnId, sql, 1, 1);
-        if (queryResult.error) return null;
-        return {
-          tableName: mapping.to.table,
-          refColumn: mapping.to.column,
-          refValue: value,
-          columns: queryResult.columns,
-          row: queryResult.rows[0] ?? null,
-        };
-      } catch {
-        return null;
-      }
-    }
-
-    return null;
+    const target = await pickRelationTarget(cellRelationTargets(colName, rowContext));
+    if (!target) return null;
+    return fetchRelationQuickView(target, value, { connectionId, instanceDb });
   }
 
   // ── DataTable pagination state ─────────────────────────────────────────────
@@ -1640,6 +1465,15 @@
       case 'TABLE_GO_TO_ROW':
         showGoToRowModal = true;
         break;
+      case 'TABLE_GO_TO_COLUMN':
+        if (currentColumns.length > 0) showGoToColumnModal = true;
+        break;
+      case 'TABLE_OPEN_FILTERS':
+        openFilterEditor();
+        break;
+      case 'TABLE_OPEN_SQL_FILTER':
+        openFilterEditor('sql');
+        break;
       case 'TABLE_CLEAR_FILTERS':
         if (filterStateIsActive(filterEditorState)) clearFilters();
         break;
@@ -1685,6 +1519,15 @@
     if (dtPageInfo?.pageCount && page !== dtPageInfo.pageCount) {
       page = dtPageInfo.pageCount;
       load();
+    }
+  }
+
+  async function goToColumn(name: string): Promise<void> {
+    showGoToColumnModal = false;
+    if (hiddenColumns.has(name)) toggleColumn(name);
+    await tick();
+    if (!dataTableRef?.goToColumn(name)) {
+      toast.addToast(`Column ${name} not found`, 'error', 3000);
     }
   }
 
@@ -1797,7 +1640,7 @@
       class="refresh-button"
       class:refresh-button--labeled={filterStateIsActive(filterEditorState)}
       class:filter-active={filterStateIsActive(filterEditorState)}
-      onclick={openFilterEditor}
+      onclick={() => openFilterEditor()}
       title="Filters"
       aria-label="Filters"
       aria-expanded={showFilterEditor}
@@ -1809,6 +1652,19 @@
         </span>
       {/if}
     </button>
+
+    {#if hiddenColumns.size > 0}
+      {@const hiddenLabel = `${hiddenColumns.size} hidden column${hiddenColumns.size === 1 ? '' : 's'}`}
+      <button
+        class="refresh-button refresh-button--labeled"
+        onclick={openColumnPicker}
+        title={`${hiddenLabel} — click to choose columns`}
+        aria-label={hiddenLabel}
+      >
+        <EyeOffIcon width={14} height={14} />
+        <span class="badge">{hiddenColumns.size}</span>
+      </button>
+    {/if}
 
     <div class="toolbar-right">
       {#if dtPageInfo !== null}
@@ -2117,7 +1973,7 @@
     <div class="filter-summary-bar">
       <button
         class="fsb-content"
-        onclick={openFilterEditor}
+        onclick={() => openFilterEditor()}
         title="Click to edit filters"
         aria-label="Edit active filters"
       >
@@ -2324,7 +2180,7 @@
       {#key tableKey}
         <DataTable
           bind:this={dataTableRef}
-          columns={result.columns}
+          columns={tableColumns}
           rows={result.rows}
           totalRows={result.totalRows}
           searchTerm={localSearchTerm || undefined}
@@ -2453,6 +2309,7 @@
         dialectInfo={dialect ?? defaultDialectInfo}
         tableName={table}
         schemaName={database}
+        initialMode={filterEditorInitialMode}
         onApply={(newState) => {
           filterEditorState = newState;
           page = 1;
@@ -2493,6 +2350,18 @@
     pkColumnNames={currentColumns.filter((c) => c.isPrimaryKey).map((c) => c.name)}
     onclose={() => (showPkFilterModal = false)}
     onapply={applyPkFilter}
+  />
+{/if}
+
+{#if showGoToColumnModal}
+  <GoToColumnModal
+    columns={currentColumns.map((c) => ({
+      name: c.name,
+      dataType: c.dataType,
+      hidden: hiddenColumns.has(c.name),
+    }))}
+    onclose={() => (showGoToColumnModal = false)}
+    onapply={goToColumn}
   />
 {/if}
 

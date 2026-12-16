@@ -45,25 +45,28 @@ export function panelLabel(
 }
 
 /**
- * Keys of the form `connectionId::table` for table tabs whose table name is open more than
- * once on the same connection (across different databases/schemas) — these should be qualified
- * with their database/schema name in the UI to disambiguate them.
+ * Table names open from more than one place (another database/schema, or another connection)
+ * — these tabs should be qualified with their database/schema name in the UI to disambiguate
+ * them. Several tabs of the same table (copies) don't count, since qualifying them wouldn't
+ * tell them apart.
  */
 export function ambiguousTableKeys(items: { content: PanelKind }[]): Set<string> {
-  const counts = new Map<string, number>();
+  const locations = new Map<string, Set<string>>();
   for (const { content } of items) {
     if (content.kind !== 'table_browser' && content.kind !== 'table_structure') continue;
-    const key = `${content.connectionId}::${content.table}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+    const key = content.table;
+    const location = `${content.connectionId}:${content.instanceDb ?? ''}:${content.database}`;
+    if (!locations.has(key)) locations.set(key, new Set());
+    locations.get(key)!.add(location);
   }
   const result = new Set<string>();
-  for (const [key, count] of counts) {
-    if (count > 1) result.add(key);
+  for (const [key, locs] of locations) {
+    if (locs.size > 1) result.add(key);
   }
   return result;
 }
 
 export function isTableAmbiguous(content: PanelKind, keys: Set<string>): boolean {
   if (content.kind !== 'table_browser' && content.kind !== 'table_structure') return false;
-  return keys.has(`${content.connectionId}::${content.table}`);
+  return keys.has(content.table);
 }

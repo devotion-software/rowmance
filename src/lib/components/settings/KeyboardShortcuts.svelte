@@ -13,9 +13,59 @@
   import { useSettings } from '$lib/stores/settings.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import ConflictIcon from '$lib/components/icons/ConflictIcon.svelte';
+  import DownloadIcon from '$lib/components/icons/DownloadIcon.svelte';
+  import UploadIcon from '$lib/components/icons/UploadIcon.svelte';
+  import { useToast } from '$lib/stores/toast.svelte';
+  import { errorMessage } from '$lib/utils/errors';
+  import {
+    buildShortcutsFile,
+    parseShortcutsFile,
+    SHORTCUTS_FILE_EXTENSION,
+  } from '$lib/utils/shortcuts-io';
+  import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog';
+  import { writeTextFile, readTextFile } from '@tauri-apps/plugin-fs';
 
   const shortcuts = useShortcuts();
   const settingsStore = useSettings();
+  const toast = useToast();
+
+  const FILE_FILTERS = [
+    { name: 'Rowmance Keyboard Shortcuts', extensions: [SHORTCUTS_FILE_EXTENSION] },
+  ];
+
+  async function exportShortcuts() {
+    try {
+      const filePath = await saveDialog({
+        defaultPath: `keyboard-shortcuts.${SHORTCUTS_FILE_EXTENSION}`,
+        filters: FILE_FILTERS,
+      });
+      if (!filePath) return;
+      const file = buildShortcutsFile(shortcuts.preset, shortcuts.overrides);
+      await writeTextFile(filePath, JSON.stringify(file, null, 2));
+      toast.addToast('Keyboard shortcuts exported', 'success');
+    } catch (err) {
+      toast.addToast(`Export failed: ${errorMessage(err)}`, 'error');
+    }
+  }
+
+  async function importShortcuts() {
+    try {
+      const filePath = await openDialog({ filters: FILE_FILTERS, multiple: false });
+      if (!filePath || typeof filePath !== 'string') return;
+      const parsed = parseShortcutsFile(await readTextFile(filePath));
+      shortcuts.setPreset(parsed.preset);
+      await settingsStore.set('shortcutPreset', parsed.preset);
+      await shortcuts.replaceOverrides(parsed.overrides);
+      const n = parsed.overrides.size;
+      let message = `Imported ${n} custom shortcut${n === 1 ? '' : 's'}`;
+      if (parsed.skipped.length > 0) {
+        message += ` (${parsed.skipped.length} unknown skipped)`;
+      }
+      toast.addToast(message, 'success');
+    } catch (err) {
+      toast.addToast(`Import failed: ${errorMessage(err)}`, 'error');
+    }
+  }
 
   const PRESET_OPTIONS = [
     { value: 'vscode', label: 'VS Code' },
@@ -195,6 +245,23 @@
     onchange={handlePresetChange}
     size="sm"
   />
+  <div class="preset-spacer"></div>
+  <button
+    class="io-btn"
+    onclick={importShortcuts}
+    title="Replace your shortcuts with ones from a file"
+  >
+    <UploadIcon width={12} height={12} />
+    Import…
+  </button>
+  <button
+    class="io-btn"
+    onclick={exportShortcuts}
+    title="Save your preset and custom shortcuts to a file"
+  >
+    <DownloadIcon width={12} height={12} />
+    Export…
+  </button>
 </div>
 
 <div class="shortcuts-table-wrap">
@@ -281,6 +348,29 @@
     align-items: center;
     gap: var(--spacing-2);
     margin-bottom: var(--spacing-3);
+  }
+
+  .preset-spacer {
+    flex: 1;
+  }
+
+  .io-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--spacing-1);
+    height: 26px;
+    padding: 0 var(--spacing-2);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-secondary);
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+    cursor: pointer;
+  }
+
+  .io-btn:hover {
+    background: var(--color-bg-hover);
+    color: var(--color-text-primary);
   }
 
   .preset-label {

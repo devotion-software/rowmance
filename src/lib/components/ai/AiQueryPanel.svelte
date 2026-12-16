@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import { useSettings } from '$lib/stores/settings.svelte';
+  import { effectiveAiContextLevel } from '$lib/ai/contextLevel';
   import { generateQuery, explainQuery, type AiConfig } from '$lib/ai/service';
   import { useConnections } from '$lib/stores/connections.svelte';
   import { defaultDialectInfo } from '$lib/utils/dialect';
@@ -12,6 +13,7 @@
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
   import CloseIcon from '$lib/components/icons/CloseIcon.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
+  import AiQueryCheckWarning from '$lib/components/ai/AiQueryCheckWarning.svelte';
 
   interface Props {
     mode: 'generate' | 'explain';
@@ -32,7 +34,7 @@
     model: settingsStore.settings.aiModel,
     apiKey: settingsStore.settings.aiApiKey,
     baseUrl: settingsStore.settings.aiBaseUrl,
-    contextLevel: settingsStore.settings.aiContextLevel,
+    contextLevel: effectiveAiContextLevel(settingsStore.settings, connectionId),
     dataSampleRows: settingsStore.settings.aiDataSampleRows,
   });
 
@@ -118,10 +120,16 @@
     </button>
   </div>
 
-  {#if settingsStore.settings.aiContextLevel === 'none'}
+  {#if config.contextLevel === 'none' && settingsStore.settings.aiWarnNoContext}
     <div class="ai-context-warning">
       AI cannot see your database schema — queries may be inaccurate. Enable schema access in
       <strong>Settings &rsaquo; AI &rsaquo; Context Level</strong>.
+      <button
+        class="ai-context-warning-dismiss"
+        onclick={() => settingsStore.set('aiWarnNoContext', false)}
+      >
+        Don't warn again
+      </button>
     </div>
   {/if}
 
@@ -160,6 +168,7 @@
   {#if result}
     <div class="ai-result">
       {#if mode === 'generate'}
+        <AiQueryCheckWarning />
         <pre class="ai-result-text"><SqlHighlight sql={result} /></pre>
       {:else}
         <p class="ai-result-text ai-result-text--plain">{result}</p>
@@ -292,6 +301,23 @@
     font-size: var(--font-size-xs);
     color: var(--color-text-secondary);
     line-height: 1.4;
+  }
+
+  .ai-context-warning-dismiss {
+    display: block;
+    margin-top: var(--spacing-1);
+    padding: 0;
+    background: none;
+    border: none;
+    font: inherit;
+    color: var(--color-text-muted);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .ai-context-warning-dismiss:hover {
+    color: var(--color-text-primary);
   }
 
   .ai-context-warning strong {

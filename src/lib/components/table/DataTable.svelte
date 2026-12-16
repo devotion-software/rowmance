@@ -4,6 +4,7 @@
   inline cell editing with pending-change tracking.
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { untrack, onMount, tick } from 'svelte';
   import type { ColumnMeta } from '$lib/types';
   import CtxMenuContainer from '$lib/components/ui/ContextMenu.svelte';
@@ -22,6 +23,8 @@
   import CheckIcon from '$lib/components/icons/CheckIcon.svelte';
   import CloseIcon from '$lib/components/icons/CloseIcon.svelte';
   import ArrowIcon from '$lib/components/icons/ArrowIcon.svelte';
+  import { useConnections } from '$lib/stores/connections.svelte';
+  import { qi as dialectQi, formatSqlValue } from '$lib/utils/dialect';
 
   type CellValue = string | number | boolean | null;
   type SortDir = 'asc' | 'desc' | 'none';
@@ -334,6 +337,7 @@
     }
 
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
 
     return () => {
@@ -601,6 +605,7 @@
     resizingColIndex = originalIndex;
     resizeStartX = e.clientX;
     resizeStartWidth = colWidths[originalIndex] ?? 120;
+    suppressTextSelection();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   }
 
@@ -1067,10 +1072,12 @@
         const rowData = pageRows[r];
         if (!rowData) return;
         const rKey = buildRowKey(rowData, columns, pageOffset + r);
-        if (rKey === rowKey) return; // already handled above
         const { originalIndex } = visibleColumns[c];
         const col = columns[originalIndex];
         if (!col) return;
+        // Only the edited cell itself was handled above; other columns in the
+        // same row still need the value.
+        if (rKey === rowKey && col.name === colName) return;
         if (!originalRows.has(rKey)) {
           const next = new Map(originalRows);
           next.set(rKey, [...rowData]);
@@ -1837,7 +1844,7 @@
         if (rowData) {
           const rowKey = buildRowKey(rowData, columns, pageOffset + row);
           const cellValue = getPendingValue(rowKey, colMeta.name, rowData[originalIndex]);
-          if (cellValue !== null) {
+          if (cellValue !== null && cellValue !== '') {
             const rowContext = Object.fromEntries(
               columns.map((c, i) => [c.name, getPendingValue(rowKey, c.name, rowData[i])]),
             );
@@ -1858,7 +1865,7 @@
         if (rowData) {
           const rowKey = buildRowKey(rowData, columns, pageOffset + row);
           const cellValue = getPendingValue(rowKey, colMeta.name, rowData[originalIndex]);
-          if (cellValue !== null) {
+          if (cellValue !== null && cellValue !== '') {
             const rowContext = Object.fromEntries(
               columns.map((c, i) => [c.name, getPendingValue(rowKey, c.name, rowData[i])]),
             );
@@ -1995,6 +2002,33 @@
     focusedCell = cell;
     anchorCell = cell;
     scrollFocusedCellIntoView(cell);
+    return true;
+  }
+
+  /**
+   * Focuses the named column in the focused row (or the first row) and
+   * scrolls it into view. Returns false if the column isn't visible.
+   */
+  export function goToColumn(name: string): boolean {
+    const colIdx = visibleColumns.findIndex(({ col }) => col.name === name);
+    if (colIdx < 0) return false;
+    if (rows.length === 0) {
+      requestAnimationFrame(() => {
+        tableContainerEl
+          ?.querySelector<HTMLElement>(`thead th:nth-child(${colIdx + 2})`)
+          ?.scrollIntoView({ block: 'nearest', inline: 'center' });
+      });
+      return true;
+    }
+    const row = focusedCell && focusedCell.row < rows.length ? focusedCell.row : 0;
+    const cell = { row, col: colIdx };
+    focusedCell = cell;
+    anchorCell = cell;
+    requestAnimationFrame(() => {
+      const el = getFocusedCellEl(cell.row, cell.col);
+      el?.focus();
+      el?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    });
     return true;
   }
 
@@ -3448,18 +3482,23 @@
     dismissContextMenu();
   }
 
+  const connectionsStore = useConnections();
+
   function copyAsSql(): void {
     const contextRows = getContextRows();
     const cols = getContextColRange();
     const tbl = tableName ?? 'table_name';
-    const colList = cols.map(({ col }) => `"${col.name}"`).join(', ');
+    // Use the connection's identifier quoting and literals where known (e.g.
+    // backticks for MySQL), falling back to standard double quotes.
+    const dialect = connectionId ? connectionsStore.getById(connectionId)?.dialectInfo : undefined;
+    const q = (name: string) => (dialect ? dialectQi(name, dialect) : `"${name}"`);
+    const lit = (val: CellValue) => (dialect ? formatSqlValue(val, dialect) : sqlEscape(val));
+    const colList = cols.map(({ col }) => q(col.name)).join(', ');
     const statements = contextRows.map(({ row, rowKey }) => {
       const vals = cols
-        .map(({ originalIndex, col }) =>
-          sqlEscape(getPendingValue(rowKey, col.name, row[originalIndex])),
-        )
+        .map(({ originalIndex, col }) => lit(getPendingValue(rowKey, col.name, row[originalIndex])))
         .join(', ');
-      return `INSERT INTO "${tbl}" (${colList}) VALUES (${vals});`;
+      return `INSERT INTO ${q(tbl)} (${colList}) VALUES (${vals});`;
     });
     navigator.clipboard.writeText(statements.join('\n')).catch(() => {});
     dismissContextMenu();
@@ -4146,7 +4185,7 @@
               {@const isToday =
                 settings.highlightTodayDate && isTodayValue(cellValue, col.dataType)}
               {@const isFkNavigable =
-                col.isForeignKey && cellValue !== null && !!onForeignKeyClick
+                col.isForeignKey && cellValue !== null && cellValue !== '' && !!onForeignKeyClick
                   ? isForeignKeyNavigable
                     ? isForeignKeyNavigable(
                         col.name,
@@ -4685,6 +4724,11 @@
               ? `Copy ${selectedNewRowKeys.size} rows as JSON`
               : 'Copy row as JSON'}
           </CtxItem>
+          <CtxItem onclick={() => copyAsSql()}>
+            {selectedNewRowKeys.size > 1
+              ? `Copy ${selectedNewRowKeys.size} rows as SQL`
+              : 'Copy row as SQL'}
+          </CtxItem>
           <CtxItem onclick={() => copyAsCsv()}>
             {selectedNewRowKeys.size > 1
               ? `Copy ${selectedNewRowKeys.size} rows as CSV`
@@ -4828,6 +4872,11 @@
           {selectedRowKeys.size > 1
             ? `Copy ${selectedRowKeys.size} rows as JSON`
             : 'Copy row as JSON'}
+        </CtxItem>
+        <CtxItem onclick={() => copyAsSql()}>
+          {selectedRowKeys.size > 1
+            ? `Copy ${selectedRowKeys.size} rows as SQL`
+            : 'Copy row as SQL'}
         </CtxItem>
         <CtxItem onclick={() => copyAsCsv()}>
           {selectedRowKeys.size > 1

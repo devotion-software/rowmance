@@ -3,6 +3,7 @@
   with inline editing of structure (add/modify/drop columns, indexes, and foreign keys).
 -->
 <script lang="ts">
+  import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import * as schemaApi from '$lib/tauri/schema';
   import type {
     ColumnInfo,
@@ -68,6 +69,7 @@
       if (tabDrag.isDragging) tabDrag.end();
     }
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
@@ -518,6 +520,7 @@
       colDragDropTarget = null;
     }
     window.addEventListener('pointermove', onMove);
+    suppressTextSelection();
     window.addEventListener('pointerup', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);

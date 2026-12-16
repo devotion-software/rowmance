@@ -338,9 +338,12 @@
     schemaName?: string;
     onApply: (_state: FilterEditorState) => void;
     onClose: () => void;
+    /** Open on this tab instead of the one the current filter uses. */
+    initialMode?: 'builder' | 'sql';
   }
 
-  let { columns, value, dialectInfo, tableName, schemaName, onApply, onClose }: Props = $props();
+  let { columns, value, dialectInfo, tableName, schemaName, onApply, onClose, initialMode }: Props =
+    $props();
 
   const settings = useSettings();
 
@@ -614,6 +617,18 @@
   });
 
   onMount(() => {
+    if (initialMode === 'sql') {
+      switchMode('sql');
+      requestAnimationFrame(() => {
+        const ta = panelEl?.querySelector<HTMLTextAreaElement>('.sql-textarea');
+        if (ta) {
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        }
+      });
+    } else if (initialMode === 'builder') {
+      switchMode('builder');
+    }
     const timer = setTimeout(() => {
       document.addEventListener('click', handleDocumentClick);
       document.addEventListener('keydown', handleDocumentKeydown);
@@ -720,7 +735,7 @@
                       aria-label="Operator"
                       size="xs"
                       mono
-                      style="width:100px; flex-shrink:0"
+                      style="width:116px; flex-shrink:0"
                       searchable
                     />
 

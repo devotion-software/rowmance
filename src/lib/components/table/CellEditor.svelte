@@ -5,6 +5,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
+  import { useShortcuts, keyEventToString } from '$lib/stores/shortcuts.svelte';
   import { portal } from '$lib/actions/portal';
   import DatePicker from '$lib/components/ui/DatePicker.svelte';
   import TimePicker from '$lib/components/ui/TimePicker.svelte';
@@ -317,7 +318,19 @@
     if (inputType === 'boolean') cycleBool(dir);
   }
 
+  const shortcuts = useShortcuts();
+  const openModalShortcut = $derived(shortcuts.getShortcut('TABLE_EDIT_IN_MODAL'));
+
   function handleKeydown(e: KeyboardEvent): void {
+    // The "Edit Cell in Modal" shortcut (Shift+Enter by default) moves the
+    // value being typed into the modal editor. Checked before plain Enter,
+    // and stopped here so the table's own handler doesn't also act on it.
+    if (onOpenModal && openModalShortcut && keyEventToString(e) === openModalShortcut) {
+      e.preventDefault();
+      e.stopPropagation();
+      onOpenModal(getConfirmedValue());
+      return;
+    }
     if (e.key === 'Enter') {
       e.preventDefault();
       confirmEdit();
@@ -510,7 +523,7 @@
     <button
       class="action-btn open-modal-btn"
       onclick={() => onOpenModal!(getConfirmedValue())}
-      title="Open in modal"
+      title={openModalShortcut ? `Open in modal (${openModalShortcut})` : 'Open in modal'}
       aria-label="Open in modal"><ExpandIcon width={12} height={12} /></button
     >
   {/if}

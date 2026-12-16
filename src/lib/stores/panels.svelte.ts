@@ -96,9 +96,16 @@ export function sameContent(a: PanelKind, b: PanelKind): boolean {
   }
 }
 
-export function dirtyKeyForContent(content: PanelKind): string | null {
+/**
+ * Key for an item's unsaved-changes state. Table browsers are keyed per tab
+ * (when the item id is known) so two copies of the same table keep separate
+ * pending edits.
+ */
+export function dirtyKeyForContent(content: PanelKind, itemId?: string | null): string | null {
   if (content.kind === 'table_browser')
-    return `${content.connectionId}:${content.database}:${content.table}`;
+    return itemId
+      ? `table-item:${itemId}`
+      : `${content.connectionId}:${content.database}:${content.table}`;
   if (content.kind === 'table_structure')
     return `${content.connectionId}:${content.database}:${content.table}`;
   if (content.kind === 'ddl_viewer')
@@ -461,6 +468,10 @@ export function usePanels() {
       return idx >= 0 ? idx : 0;
     },
 
+    get focusedItemId(): string | null {
+      return splitStates.get(focusedSplitIdState)?.focusedItemId ?? null;
+    },
+
     get focusedPanel(): PanelState {
       const splitId = focusedSplitIdState;
       const state = splitStates.get(splitId);
@@ -602,6 +613,32 @@ export function usePanels() {
         openItems: insertPositioned(focusedState.openItems, newItem, focusedState.focusedItemId),
         focusedItemId: newItem.id,
       });
+    },
+
+    /**
+     * Open a copy of an open item right after it in the same split and focus it.
+     * `content` is the content for the copy (e.g. with the editor's current SQL).
+     */
+    duplicateItem(itemId: string, content: PanelKind) {
+      if (content.kind === 'empty') return;
+      const splitId = findSplitForItem(itemId);
+      if (!splitId) return;
+      if (content.kind === 'query_editor') {
+        content = { ...content, editorId: createId() };
+      }
+      const state = getSplitState(splitId);
+      const idx = state.openItems.findIndex((i) => i.id === itemId);
+      const newItem: OpenItem = { id: createId(), content, lastViewedAt: Date.now() };
+      setSplitState(splitId, {
+        ...state,
+        openItems: [
+          ...state.openItems.slice(0, idx + 1),
+          newItem,
+          ...state.openItems.slice(idx + 1),
+        ],
+        focusedItemId: newItem.id,
+      });
+      focusedSplitIdState = splitId;
     },
 
     /** Like openInFocused but targets a specific split. */
@@ -805,6 +842,28 @@ export function usePanels() {
       setSplitState(splitId, { ...state, openItems: state.openItems.slice(0, idx + 1) });
     },
 
+    /** Close every item in a split that has no unsaved changes. */
+    closeSavedItems(splitId: string) {
+      const state = getSplitState(splitId);
+      const isDirty = (item: OpenItem) => {
+        const key = dirtyKeyForContent(item.content, item.id);
+        return key !== null && dirtyItemKeys.has(key);
+      };
+      const toClose = state.openItems.filter((i) => !isDirty(i));
+      if (toClose.length === 0) return;
+      for (const item of toClose) {
+        pushClosed(item, splitId);
+        if (item.content.kind === 'query_editor' && item.content.editorId) {
+          queryEditorCache.delete(item.content.editorId);
+        }
+      }
+      const remaining = state.openItems.filter(isDirty);
+      const focusedItemId = remaining.some((i) => i.id === state.focusedItemId)
+        ? state.focusedItemId
+        : (remaining[0]?.id ?? null);
+      setSplitState(splitId, { ...state, openItems: remaining, focusedItemId });
+    },
+
     /** Close all open items associated with a specific connection. */
     closeItemsForConnection(connectionId: string, { skipDirty = false } = {}) {
       for (const [splitId, state] of splitStates) {
@@ -812,7 +871,7 @@ export function usePanels() {
           const c = item.content;
           if (!('connectionId' in c) || c.connectionId !== connectionId) return false;
           if (skipDirty) {
-            const key = dirtyKeyForContent(c);
+            const key = dirtyKeyForContent(c, item.id);
             if (key && dirtyItemKeys.has(key)) return false;
           }
           return true;

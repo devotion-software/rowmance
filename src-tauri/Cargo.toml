@@ -1,7 +1,7 @@
 [package]
 name = "rowmance"
 version = "2.3.2"
-description = "A keyboard-driven desktop database client for MySQL, MariaDB and PostgreSQL."
+description = "A keyboard-driven desktop database client for MySQL, MariaDB, PostgreSQL, SQLite, SQL Server and Oracle."
 authors = []
 edition = "2021"
 
