@@ -24,6 +24,11 @@
   import { resolveBuiltinVariables, substituteVariables } from '$lib/utils/widget-templates';
   import { qi as dialectQi, formatSqlValue } from '$lib/utils/dialect';
   import { errorMessage } from '$lib/utils/errors';
+  import {
+    formatPollInterval,
+    normalizePollIntervalMs,
+    startWidgetPoller,
+  } from '$lib/utils/widget-poll';
 
   interface Props {
     widget: DashboardWidget;
@@ -134,21 +139,35 @@
   // dashboardLastViewedAt correcting itself shortly after mount) before an earlier
   // in-flight request resolves. Only the most recently started request may apply its result.
   let fetchToken = 0;
+  let fetchesInFlight = 0;
 
-  async function fetchData() {
+  // A failed background refresh keeps the last good data on screen and is
+  // reported on the live indicator instead of replacing the widget body.
+  let liveError = $state<string | null>(null);
+  let lastRefreshedAt = $state<Date | null>(null);
+
+  /** `silent` refreshes (live polling) keep the current data visible instead of showing the spinner. */
+  async function fetchData(silent = false) {
     const token = ++fetchToken;
     if (!widget.sql.trim()) {
       loading = false;
       return;
     }
     if (!connectionsStore.isActive(widget.connectionId)) {
+      if (silent) {
+        liveError = 'Connection not active';
+        return;
+      }
       error = 'Connection not active';
       loading = false;
       return;
     }
 
-    loading = true;
-    error = null;
+    if (!silent) {
+      loading = true;
+      error = null;
+    }
+    fetchesInFlight++;
     try {
       const builtins = resolveBuiltinVariables({
         dashboardId,
@@ -165,15 +184,21 @@
       );
       if (token !== fetchToken) return;
       if (result.error) {
-        error = result.error;
+        if (silent && !error) liveError = result.error;
+        else error = result.error;
       } else {
         columns = result.columns.map((c) => c.name);
         rows = result.rows;
+        error = null;
+        liveError = null;
+        lastRefreshedAt = new Date();
       }
     } catch (e) {
       if (token !== fetchToken) return;
-      error = errorMessage(e);
+      if (silent && !error) liveError = errorMessage(e);
+      else error = errorMessage(e);
     } finally {
+      fetchesInFlight--;
       if (token === fetchToken) loading = false;
     }
   }
@@ -191,6 +216,35 @@
     if (connectionsStore.isActive(widget.connectionId)) {
       fetchData();
     }
+  });
+
+  // ── Live polling ─────────────────────────────────────────────────────────
+
+  const pollIntervalMs = $derived(
+    widget.displayType === 'button' ? null : normalizePollIntervalMs(widget.pollIntervalMs),
+  );
+  const livePaused = $derived(pollIntervalMs !== null && editMode);
+
+  // Only the focused tab of a split is mounted, so unmount covers "tab not
+  // active"; the poller itself skips ticks while the window is hidden.
+  $effect(() => {
+    const intervalMs = pollIntervalMs;
+    if (intervalMs === null || editMode) return;
+    if (!connectionsStore.isActive(widget.connectionId)) return;
+    return startWidgetPoller({
+      intervalMs,
+      run: () => fetchData(true),
+      isBusy: () => fetchesInFlight > 0,
+    });
+  });
+
+  const liveTooltip = $derived.by(() => {
+    if (pollIntervalMs === null) return '';
+    const every = `Live: refreshes every ${formatPollInterval(pollIntervalMs)}`;
+    if (livePaused) return `${every} (paused while editing)`;
+    if (liveError) return `${every}\nLast refresh failed: ${liveError}`;
+    if (lastRefreshedAt) return `${every}\nLast refreshed ${lastRefreshedAt.toLocaleTimeString()}`;
+    return every;
   });
 
   // ── Button ───────────────────────────────────────────────────────────────
@@ -466,6 +520,19 @@
         </button>
       {/if}
       <span class="widget-title">{widget.title}</span>
+      {#if pollIntervalMs !== null}
+        <span
+          class="live-indicator"
+          class:live-indicator--paused={livePaused}
+          class:live-indicator--error={!!liveError}
+          title={liveTooltip}
+          aria-label={liveTooltip}
+          role="img"
+        >
+          <span class="live-dot"></span>
+          {formatPollInterval(pollIntervalMs)}
+        </span>
+      {/if}
       <div class="widget-actions">
         {#if editMode}
           <button class="action-btn" onclick={onEdit} title="Edit widget" type="button">
@@ -491,7 +558,7 @@
           >
             <ExternalLinkIcon width={12} height={12} strokeWidth={2} />
           </button>
-          <button class="refresh-btn" onclick={fetchData} title="Refresh" type="button">
+          <button class="refresh-btn" onclick={() => fetchData()} title="Refresh" type="button">
             <RotateCcwIcon width={11} height={11} strokeWidth={2} />
           </button>
         {/if}
@@ -784,6 +851,60 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .live-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--color-success-subtle);
+    color: var(--color-success);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    font-variant-numeric: tabular-nums;
+    cursor: default;
+  }
+
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: live-pulse 2s ease-in-out infinite;
+  }
+
+  .live-indicator--paused {
+    background: var(--color-bg-hover);
+    color: var(--color-text-muted);
+  }
+
+  .live-indicator--error {
+    background: var(--color-danger-subtle);
+    color: var(--color-danger);
+  }
+
+  .live-indicator--paused .live-dot,
+  .live-indicator--error .live-dot {
+    animation: none;
+  }
+
+  @keyframes live-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.3;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .live-dot {
+      animation: none;
+    }
   }
 
   .widget-actions {

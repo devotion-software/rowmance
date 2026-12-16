@@ -15,6 +15,12 @@
   import * as schemaApi from '$lib/tauri/schema';
   import { BUILTIN_VARIABLES } from '$lib/utils/widget-templates';
   import { errorMessage } from '$lib/utils/errors';
+  import {
+    MIN_POLL_INTERVAL_MS,
+    MAX_POLL_INTERVAL_MS,
+    POLL_INTERVAL_PRESETS,
+    normalizePollIntervalMs,
+  } from '$lib/utils/widget-poll';
   import Select from '$lib/components/ui/Select.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import ContextMenu from '$lib/components/ui/ContextMenu.svelte';
@@ -106,6 +112,30 @@
   let buttonConfirm = $state(untrack(() => widget?.buttonConfirm ?? true));
   let buttonConfirmMessage = $state(untrack(() => widget?.buttonConfirmMessage ?? ''));
   let w = $state(untrack(() => widget?.w ?? 6));
+
+  // ── Live refresh ──────────────────────────────────────────────────────────
+
+  const initialPollMs = untrack(() => normalizePollIntervalMs(widget?.pollIntervalMs));
+  let pollChoice = $state(
+    initialPollMs === null
+      ? 'off'
+      : POLL_INTERVAL_PRESETS.some((p) => p.ms === initialPollMs)
+        ? String(initialPollMs)
+        : 'custom',
+  );
+  let customPollSeconds = $state(initialPollMs === null ? 15 : initialPollMs / 1000);
+
+  const POLL_OPTIONS = [
+    { value: 'off', label: 'Off' },
+    ...POLL_INTERVAL_PRESETS.map((p) => ({ value: String(p.ms), label: `Every ${p.label}` })),
+    { value: 'custom', label: 'Custom…' },
+  ];
+
+  const pollIntervalMs = $derived.by(() => {
+    if (pollChoice === 'off') return null;
+    if (pollChoice === 'custom') return normalizePollIntervalMs(customPollSeconds * 1000);
+    return normalizePollIntervalMs(Number(pollChoice));
+  });
   let h = $state(untrack(() => widget?.h ?? 3));
 
   // ── Insert built-in variable ──────────────────────────────────────────────
@@ -243,12 +273,17 @@
       buttonConfirmMessage:
         displayType === 'button' && buttonConfirm ? buttonConfirmMessage : undefined,
       color: color || null,
+      pollIntervalMs: displayType === 'button' ? null : pollIntervalMs,
       w,
       h,
     });
   }
 
-  const canSave = $derived(connectionId && sql.trim().length > 0);
+  const canSave = $derived(
+    connectionId &&
+      sql.trim().length > 0 &&
+      !(pollChoice === 'custom' && displayType !== 'button' && pollIntervalMs === null),
+  );
 
   const SINGLE_VALUE_FORMATS: { value: SingleValueFormat; label: string }[] = [
     { value: 'auto', label: 'Auto' },
@@ -503,6 +538,35 @@
         {/if}
       {/if}
 
+      {#if displayType !== 'button'}
+        <div class="field">
+          <label class="field-label" for="widget-poll">Live refresh</label>
+          <div class="poll-row">
+            <Select
+              id="widget-poll"
+              bind:value={pollChoice}
+              options={POLL_OPTIONS}
+              size="sm"
+              style={accentStyle}
+            />
+            {#if pollChoice === 'custom'}
+              <input
+                id="widget-poll-custom"
+                class="field-input field-input--sm"
+                type="number"
+                min={MIN_POLL_INTERVAL_MS / 1000}
+                max={MAX_POLL_INTERVAL_MS / 1000}
+                step="1"
+                bind:value={customPollSeconds}
+                aria-label="Custom refresh interval in seconds"
+              />
+              <span class="poll-unit">seconds</span>
+            {/if}
+          </div>
+          <p class="field-hint">Re-runs the query on this interval while the dashboard is open.</p>
+        </div>
+      {/if}
+
       <!-- Grid size -->
       <div class="field-row">
         <div class="field">
@@ -653,6 +717,22 @@
 
   .field-input--sm {
     width: 100px;
+  }
+
+  .poll-row {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-2);
+  }
+
+  .poll-unit,
+  .field-hint {
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+  }
+
+  .field-hint {
+    margin: 0;
   }
 
   .title-row {

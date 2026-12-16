@@ -1,6 +1,7 @@
 import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { writeTextFile, readTextFile } from '@tauri-apps/plugin-fs';
 import type { Dashboard, DashboardWidget, DashboardVariable, ConnectionProfile } from '$lib/types';
+import { normalizePollIntervalMs } from '$lib/utils/widget-poll';
 
 // ── Export types ──────────────────────────────────────────────────────────────
 
@@ -19,7 +20,7 @@ interface ExportWidget extends Omit<DashboardWidget, 'connectionId'> {
   connectionKey: string;
 }
 
-interface DashboardExportFile {
+export interface DashboardExportFile {
   version: 1;
   exportedAt: string;
   dashboard: {
@@ -37,10 +38,10 @@ function makeFingerprint(c: ConnectionProfile): string {
 
 // ── Export ────────────────────────────────────────────────────────────────────
 
-export async function exportDashboard(
+export function buildDashboardExport(
   dashboard: Dashboard,
   getConnectionById: (id: string) => ConnectionProfile | undefined,
-): Promise<void> {
+): DashboardExportFile {
   const connections: Record<string, ExportConnection> = {};
 
   const widgets: ExportWidget[] = dashboard.widgets.map((w) => {
@@ -65,7 +66,7 @@ export async function exportDashboard(
     return { ...rest, connectionKey: key };
   });
 
-  const file: DashboardExportFile = {
+  return {
     version: 1,
     exportedAt: new Date().toISOString(),
     dashboard: {
@@ -76,7 +77,13 @@ export async function exportDashboard(
     },
     connections,
   };
+}
 
+export async function exportDashboard(
+  dashboard: Dashboard,
+  getConnectionById: (id: string) => ConnectionProfile | undefined,
+): Promise<void> {
+  const file = buildDashboardExport(dashboard, getConnectionById);
   const safeName = dashboard.name.replace(/[^a-z0-9_-]/gi, '_').toLowerCase();
   const filePath = await saveDialog({
     defaultPath: `${safeName}.rowmance-dashboard`,
@@ -107,6 +114,13 @@ export async function importDashboard(
   if (!filePath || typeof filePath !== 'string') return null;
 
   const raw = await readTextFile(filePath);
+  return parseDashboardImport(raw, allProfiles);
+}
+
+export function parseDashboardImport(
+  raw: string,
+  allProfiles: ConnectionProfile[],
+): ImportedDashboard {
   const file = JSON.parse(raw) as DashboardExportFile;
 
   if (file.version !== 1 || !file.dashboard) {
@@ -127,8 +141,14 @@ export async function importDashboard(
   }
 
   const widgets: Omit<DashboardWidget, 'id'>[] = file.dashboard.widgets.map((w) => {
-    const { connectionKey, ...rest } = w;
-    return { ...rest, connectionId: resolveConnectionId(connectionKey) };
+    const { connectionKey, pollIntervalMs, ...rest } = w;
+    const widget: Omit<DashboardWidget, 'id'> = {
+      ...rest,
+      connectionId: resolveConnectionId(connectionKey),
+    };
+    const pollMs = normalizePollIntervalMs(pollIntervalMs);
+    if (pollMs !== null) widget.pollIntervalMs = pollMs;
+    return widget;
   });
 
   return {

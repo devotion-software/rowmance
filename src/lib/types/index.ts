@@ -814,6 +814,8 @@ export interface DashboardWidget {
   buttonConfirm?: boolean;
   /** Message shown in the confirmation dialog, used when displayType === 'button' && buttonConfirm */
   buttonConfirmMessage?: string;
+  /** When set, the widget is "live" and re-runs its query on this interval. Absent/null = off. */
+  pollIntervalMs?: number | null;
 }
 
 /** A dashboard-level `{{NAME}}` variable, substituted into every widget's SQL alongside the built-ins. */
