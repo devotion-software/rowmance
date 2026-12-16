@@ -158,6 +158,7 @@
           { ...buildInput(), username: account.username.trim() },
           account.password || undefined,
           sshPassword || undefined,
+          profile?.id,
         );
       }
       accountTestResults = { ...accountTestResults, [account.id]: result };
@@ -231,6 +232,8 @@
 
   let poolMax = $state(untrack(() => profile?.poolMax ?? 5));
   let pingInterval = $state(untrack(() => profile?.pingInterval ?? null));
+  let beforeConnectCommand = $state(untrack(() => profile?.beforeConnectCommand ?? ''));
+  let afterDisconnectCommand = $state(untrack(() => profile?.afterDisconnectCommand ?? ''));
 
   // ── Dialect-driven helpers ────────────────────────────────────────────────────
 
@@ -350,6 +353,8 @@
         poolMax,
         pingInterval: pingInterval || null,
         safeMode,
+        beforeConnectCommand: beforeConnectCommand.trim() || null,
+        afterDisconnectCommand: afterDisconnectCommand.trim() || null,
       };
     }
     return {
@@ -375,6 +380,8 @@
       poolMax,
       pingInterval: pingInterval || null,
       safeMode,
+      beforeConnectCommand: beforeConnectCommand.trim() || null,
+      afterDisconnectCommand: afterDisconnectCommand.trim() || null,
     };
   }
 
@@ -437,6 +444,7 @@
           buildInput(),
           password || undefined,
           sshPassword || undefined,
+          profile?.id,
         );
       }
       if (testResult && !testResult.success && isOracleClientMissingError(testResult.message)) {
@@ -1188,6 +1196,41 @@
           </p>
         </div>
 
+        <div class="field">
+          <label for="before-connect-command" class="label">Run Before Connecting</label>
+          <input
+            id="before-connect-command"
+            class="input input--mono"
+            type="text"
+            bind:value={beforeConnectCommand}
+            placeholder="e.g. vpn up && ssh -fN -L 5433:db:5432 bastion"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+          <p class="tab-hint tab-hint--tight">
+            Shell command run in your login shell before connecting (and before any SSH tunnel
+            opens). The connection fails if it exits with an error or takes over 60 seconds.
+          </p>
+        </div>
+
+        <div class="field">
+          <label for="after-disconnect-command" class="label">Run After Disconnecting</label>
+          <input
+            id="after-disconnect-command"
+            class="input input--mono"
+            type="text"
+            bind:value={afterDisconnectCommand}
+            placeholder="e.g. vpn down"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+          <p class="tab-hint tab-hint--tight">
+            Shell command run when the connection closes, including when Rowmance quits.
+          </p>
+        </div>
+
         <div class="field-group">
           <div class="field field--inline">
             <label for="adv-readonly" class="label">Read-only Mode</label>
@@ -1423,6 +1466,11 @@
     outline: none;
     width: 100%;
     box-sizing: border-box;
+  }
+
+  .input--mono {
+    font-family: var(--font-family-mono);
+    font-size: var(--font-size-sm);
   }
 
   .input:focus {

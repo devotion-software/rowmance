@@ -15,6 +15,9 @@
   import { qi as dialectQi } from '$lib/utils/dialect';
   import ConnectionForm from './ConnectionForm.svelte';
   import ExportConnectionsDialog from './ExportConnectionsDialog.svelte';
+  import ImportCommandsDialog from './ImportCommandsDialog.svelte';
+  import { importConnectionFiles } from '$lib/utils/importConnectionFiles';
+  import type { ImportedConnectionCommands } from '$lib/tauri/connections';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
   import ErrorMessage from '$lib/components/ErrorMessage.svelte';
   import ContextMenu from '$lib/components/ui/ContextMenu.svelte';
@@ -541,10 +544,29 @@
         sslCertPath: profile.sslCertPath,
         sslKeyPath: profile.sslKeyPath,
         poolMax: profile.poolMax,
+        beforeConnectCommand: profile.beforeConnectCommand,
+        afterDisconnectCommand: profile.afterDisconnectCommand,
       });
     } catch (err) {
       toast.addToast(errorMessage(err), 'error');
     }
+  }
+
+  // Shell commands found in files being imported, awaiting the user's choice.
+  let importCommandsPrompt = $state<{
+    commands: ImportedConnectionCommands[];
+    resolve: (_importCommands: boolean | null) => void;
+  } | null>(null);
+
+  function askToImportCommands(commands: ImportedConnectionCommands[]): Promise<boolean | null> {
+    return new Promise((resolve) => {
+      importCommandsPrompt = { commands, resolve };
+    });
+  }
+
+  function answerImportCommands(importCommands: boolean | null) {
+    importCommandsPrompt?.resolve(importCommands);
+    importCommandsPrompt = null;
   }
 
   async function handleImport() {
@@ -556,16 +578,9 @@
     const paths = Array.isArray(files) ? files : [files];
     if (paths.length === 0) return;
 
-    let totalImported = 0;
-    const errors: string[] = [];
-    for (const filePath of paths) {
-      try {
-        const result = await connectionsApi.importConnections(filePath);
-        totalImported += result.imported;
-      } catch (err) {
-        errors.push(errorMessage(err));
-      }
-    }
+    const result = await importConnectionFiles(paths, askToImportCommands);
+    if (!result) return;
+    const { imported: totalImported, errors } = result;
 
     await connectionStore.load();
 
@@ -961,6 +976,14 @@
       toast.addToast(`Exported ${count} connection${count !== 1 ? 's' : ''}`, 'success', 2500);
     }}
     onerror={(msg) => toast.addToast(msg, 'error', 0)}
+  />
+{/if}
+
+{#if importCommandsPrompt}
+  <ImportCommandsDialog
+    commands={importCommandsPrompt.commands}
+    onconfirm={(importCommands) => answerImportCommands(importCommands)}
+    oncancel={() => answerImportCommands(null)}
   />
 {/if}
 

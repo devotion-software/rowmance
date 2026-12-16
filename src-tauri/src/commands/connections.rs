@@ -10,6 +10,7 @@ use crate::commands::keychain::{
     load_connection_secrets, write_new_connection_secrets, ConnectionSecrets, SecretValues,
 };
 use crate::commands::tags::{fetch_tags_for_connection, Tag};
+use crate::connections::hooks::{non_blank, run_shell_command, ConnectionHooks, COMMAND_TIMEOUT};
 use crate::connections::pool_manager::ConnectionManager;
 use crate::connections::ssh_tunnel::SshTunnelManager;
 use crate::connections::types::DialectInfo;
@@ -77,6 +78,12 @@ pub struct ConnectionProfile {
     /// The account used to connect; `None` means the default account.
     #[serde(rename = "activeAccountId")]
     pub active_account_id: Option<String>,
+    /// Shell command run before connecting (e.g. to start a VPN or port-forward).
+    #[serde(rename = "beforeConnectCommand")]
+    pub before_connect_command: Option<String>,
+    /// Shell command run after disconnecting (e.g. to stop it again).
+    #[serde(rename = "afterDisconnectCommand")]
+    pub after_disconnect_command: Option<String>,
 }
 
 /// An extra login account for a connection. Its password lives in the keychain.
@@ -202,6 +209,8 @@ async fn to_profile(pool: &SqlitePool, r: ConnectionProfileRow) -> Result<Connec
         default_account_name: r.default_account_name,
         accounts,
         active_account_id,
+        before_connect_command: r.before_connect_command,
+        after_disconnect_command: r.after_disconnect_command,
     })
 }
 
@@ -291,6 +300,38 @@ pub struct ConnectionProfileInput {
     pub ping_interval: Option<i64>,
     #[serde(rename = "safeMode", default)]
     pub safe_mode: bool,
+    #[serde(rename = "beforeConnectCommand", default)]
+    pub before_connect_command: Option<String>,
+    #[serde(rename = "afterDisconnectCommand", default)]
+    pub after_disconnect_command: Option<String>,
+}
+
+/// Stores a blank command as no command.
+fn command_to_store(cmd: &Option<String>) -> Option<&str> {
+    non_blank(cmd.as_deref())
+}
+
+/// Runs a connection's before-connecting command, if it has one.
+async fn run_before_connect(cmd: Option<&str>) -> Result<(), AppError> {
+    let Some(cmd) = non_blank(cmd) else {
+        return Ok(());
+    };
+    run_shell_command(cmd, COMMAND_TIMEOUT).await.map_err(|e| {
+        AppError::new(
+            "CONNECT_COMMAND_FAILED",
+            format!("The command to run before connecting failed. {e}"),
+        )
+    })
+}
+
+/// Runs an after-disconnecting command and waits for it, logging a failure.
+async fn run_after_disconnect(cmd: Option<&str>) {
+    let Some(cmd) = non_blank(cmd) else {
+        return;
+    };
+    if let Err(e) = run_shell_command(cmd, COMMAND_TIMEOUT).await {
+        eprintln!("After-disconnecting command failed: {e}");
+    }
 }
 
 // ── Commands ──────────────────────────────────────────────────────────────────
@@ -331,12 +372,14 @@ pub async fn connections_create(
             id, group_id, name, db_type, host, port, database, username, color,
             read_only, ssh_enabled, ssh_host, ssh_port, ssh_user, ssh_auth_type, ssh_key_path,
             ssl_enabled, ssl_ca_path, ssl_cert_path, ssl_key_path,
-            pool_max, ping_interval, safe_mode, created_at, updated_at
+            pool_max, ping_interval, safe_mode, created_at, updated_at,
+            before_connect_command, after_disconnect_command
         ) VALUES (
             ?, ?, ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?,
-            ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?,
+            ?, ?
         )
         "#,
     )
@@ -365,6 +408,8 @@ pub async fn connections_create(
     .bind(input.safe_mode)
     .bind(&now)
     .bind(&now)
+    .bind(command_to_store(&input.before_connect_command))
+    .bind(command_to_store(&input.after_disconnect_command))
     .execute(sqlite.inner())
     .await
     .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
@@ -386,6 +431,7 @@ pub async fn connections_create(
 pub async fn connections_update(
     sqlite: State<'_, SqlitePool>,
     connections: State<'_, Arc<ConnectionManager>>,
+    hooks: State<'_, Arc<ConnectionHooks>>,
     id: String,
     input: ConnectionProfileInput,
 ) -> Result<ConnectionProfile, AppError> {
@@ -400,7 +446,8 @@ pub async fn connections_update(
             ssh_enabled = ?, ssh_host = ?, ssh_port = ?, ssh_user = ?,
             ssh_auth_type = ?, ssh_key_path = ?,
             ssl_enabled = ?, ssl_ca_path = ?, ssl_cert_path = ?, ssl_key_path = ?,
-            pool_max = ?, ping_interval = ?, safe_mode = ?, updated_at = ?
+            pool_max = ?, ping_interval = ?, safe_mode = ?, updated_at = ?,
+            before_connect_command = ?, after_disconnect_command = ?
         WHERE id = ?
         "#,
     )
@@ -427,6 +474,8 @@ pub async fn connections_update(
     .bind(input.ping_interval)
     .bind(input.safe_mode)
     .bind(&now)
+    .bind(command_to_store(&input.before_connect_command))
+    .bind(command_to_store(&input.after_disconnect_command))
     .bind(&id)
     .execute(sqlite.inner())
     .await
@@ -440,6 +489,8 @@ pub async fn connections_update(
             .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
 
     connections.register_name(&id, &row.name);
+    // An open connection runs the edited command when it closes.
+    hooks.update_after_command(&id, row.after_disconnect_command.as_deref());
 
     to_profile(sqlite.inner(), row).await
 }
@@ -494,6 +545,7 @@ pub async fn connections_test(
     sqlite: State<'_, SqlitePool>,
     tunnels: State<'_, Arc<SshTunnelManager>>,
     connections: State<'_, Arc<ConnectionManager>>,
+    hooks: State<'_, Arc<ConnectionHooks>>,
     id: String,
     password: Option<String>,
     account_id: Option<String>,
@@ -519,58 +571,81 @@ pub async fn connections_test(
         resolve_credentials(sqlite.inner(), &row, account_id.as_deref(), &secrets).await?;
     let password = password.filter(|p| !p.is_empty()).unwrap_or(stored_password);
 
+    // Run the before/after commands around the test, unless the connection is
+    // already open: then whatever they set up is already running, and the
+    // after-command would tear it down under the open connection.
+    let run_hooks = !hooks.is_open(&id) && !connections.is_active(&id);
+    if run_hooks {
+        hooks.wait_for_after_command(&id, COMMAND_TIMEOUT).await;
+        if let Err(e) = run_before_connect(row.before_connect_command.as_deref()).await {
+            return Ok(ConnectionTestResult {
+                success: false,
+                message: e.message,
+                latency_ms: None,
+            });
+        }
+    }
+
     // Create a temporary SSH tunnel if needed, using a distinct key so we don't
     // interfere with an active connection tunnel for the same profile.
     let tunnel_key = format!("{id}:test");
-    let (connect_host, connect_port) = if row.ssh_enabled {
-        let ssh_host = row
-            .ssh_host
-            .ok_or_else(|| AppError::new("SSH_ERROR", "SSH host not set"))?;
-        let ssh_port = row.ssh_port.unwrap_or(22) as u16;
-        let ssh_user = row
-            .ssh_user
-            .ok_or_else(|| AppError::new("SSH_ERROR", "SSH user not set"))?;
-        let auth_type = row.ssh_auth_type.as_deref().unwrap_or("key");
-        let (ssh_password, ssh_key_passphrase) = ssh_secrets(auth_type, &secrets)?;
+    let test_result = async {
+        let (connect_host, connect_port) = if row.ssh_enabled {
+            let ssh_host = row
+                .ssh_host
+                .clone()
+                .ok_or_else(|| AppError::new("SSH_ERROR", "SSH host not set"))?;
+            let ssh_port = row.ssh_port.unwrap_or(22) as u16;
+            let ssh_user = row
+                .ssh_user
+                .clone()
+                .ok_or_else(|| AppError::new("SSH_ERROR", "SSH user not set"))?;
+            let auth_type = row.ssh_auth_type.as_deref().unwrap_or("key");
+            let (ssh_password, ssh_key_passphrase) = ssh_secrets(auth_type, &secrets)?;
 
-        let local_port = tunnels
-            .create_tunnel(
-                &tunnel_key,
-                &ssh_host,
-                ssh_port,
-                &ssh_user,
-                ssh_password,
-                row.ssh_key_path.clone(),
-                ssh_key_passphrase,
-                &row.host,
-                row.port as u16,
+            let local_port = tunnels
+                .create_tunnel(
+                    &tunnel_key,
+                    &ssh_host,
+                    ssh_port,
+                    &ssh_user,
+                    ssh_password,
+                    row.ssh_key_path.clone(),
+                    ssh_key_passphrase,
+                    &row.host,
+                    row.port as u16,
+                )
+                .await
+                .map_err(AppError::from)?;
+            ("127.0.0.1".to_owned(), local_port)
+        } else {
+            (row.host.clone(), row.port as u16)
+        };
+
+        let start = std::time::Instant::now();
+        let result = connections
+            .test_connect(
+                &row.db_type,
+                &connect_host,
+                connect_port,
+                &row.database,
+                &username,
+                &password,
+                row.ssl_enabled,
+                row.ssl_ca_path.as_deref(),
+                row.ssl_cert_path.as_deref(),
+                row.ssl_key_path.as_deref(),
             )
-            .await
-            .map_err(AppError::from)?;
-        ("127.0.0.1".to_owned(), local_port)
-    } else {
-        (row.host.clone(), row.port as u16)
-    };
-
-    let start = std::time::Instant::now();
-
-    let test_result = connections
-        .test_connect(
-            &row.db_type,
-            &connect_host,
-            connect_port,
-            &row.database,
-            &username,
-            &password,
-            row.ssl_enabled,
-            row.ssl_ca_path.as_deref(),
-            row.ssl_cert_path.as_deref(),
-            row.ssl_key_path.as_deref(),
-        )
-        .await;
+            .await;
+        Ok::<_, AppError>((result, start.elapsed().as_millis() as u64))
+    }
+    .await;
 
     tunnels.destroy_tunnel(&tunnel_key);
-    let latency_ms = start.elapsed().as_millis() as u64;
+    if run_hooks {
+        run_after_disconnect(row.after_disconnect_command.as_deref()).await;
+    }
+    let (test_result, latency_ms) = test_result?;
 
     Ok(match test_result {
         Ok(()) => ConnectionTestResult {
@@ -587,68 +662,94 @@ pub async fn connections_test(
 }
 
 /// Test a connection from raw input without saving it to the database.
+/// `connection_id` is the saved connection being edited, if any: when it is
+/// open, the before/after commands are skipped (see `connections_test`).
 #[tauri::command]
 pub async fn connections_test_unsaved(
     tunnels: State<'_, Arc<SshTunnelManager>>,
     connections: State<'_, Arc<ConnectionManager>>,
+    hooks: State<'_, Arc<ConnectionHooks>>,
     input: ConnectionProfileInput,
     password: Option<String>,
     ssh_password: Option<String>,
+    connection_id: Option<String>,
 ) -> Result<ConnectionTestResult, AppError> {
     let password = password.unwrap_or_default();
 
+    let run_hooks = connection_id
+        .as_deref()
+        .is_none_or(|id| !hooks.is_open(id) && !connections.is_active(id));
+    if run_hooks {
+        if let Some(id) = connection_id.as_deref() {
+            hooks.wait_for_after_command(id, COMMAND_TIMEOUT).await;
+        }
+        if let Err(e) = run_before_connect(input.before_connect_command.as_deref()).await {
+            return Ok(ConnectionTestResult {
+                success: false,
+                message: e.message,
+                latency_ms: None,
+            });
+        }
+    }
+
     let tunnel_key = uuid::Uuid::new_v4().to_string();
-    let (connect_host, connect_port) = if input.ssh_enabled {
-        let ssh_host = input
-            .ssh_host
-            .as_deref()
-            .ok_or_else(|| AppError::new("SSH_ERROR", "SSH host not set"))?;
-        let ssh_port = input.ssh_port.unwrap_or(22) as u16;
-        let ssh_user = input
-            .ssh_user
-            .as_deref()
-            .ok_or_else(|| AppError::new("SSH_ERROR", "SSH user not set"))?;
-        let auth_type = input.ssh_auth_type.as_deref().unwrap_or("key");
-        let ssh_pass = (auth_type == "password").then_some(ssh_password).flatten();
+    let test_result = async {
+        let (connect_host, connect_port) = if input.ssh_enabled {
+            let ssh_host = input
+                .ssh_host
+                .as_deref()
+                .ok_or_else(|| AppError::new("SSH_ERROR", "SSH host not set"))?;
+            let ssh_port = input.ssh_port.unwrap_or(22) as u16;
+            let ssh_user = input
+                .ssh_user
+                .as_deref()
+                .ok_or_else(|| AppError::new("SSH_ERROR", "SSH user not set"))?;
+            let auth_type = input.ssh_auth_type.as_deref().unwrap_or("key");
+            let ssh_pass = (auth_type == "password").then_some(ssh_password).flatten();
 
-        let local_port = tunnels
-            .create_tunnel(
-                &tunnel_key,
-                ssh_host,
-                ssh_port,
-                ssh_user,
-                ssh_pass,
-                input.ssh_key_path.clone(),
-                None,
-                &input.host,
-                input.port as u16,
+            let local_port = tunnels
+                .create_tunnel(
+                    &tunnel_key,
+                    ssh_host,
+                    ssh_port,
+                    ssh_user,
+                    ssh_pass,
+                    input.ssh_key_path.clone(),
+                    None,
+                    &input.host,
+                    input.port as u16,
+                )
+                .await
+                .map_err(AppError::from)?;
+            ("127.0.0.1".to_owned(), local_port)
+        } else {
+            (input.host.clone(), input.port as u16)
+        };
+
+        let start = std::time::Instant::now();
+        let result = connections
+            .test_connect(
+                &input.db_type,
+                &connect_host,
+                connect_port,
+                &input.database,
+                &input.username,
+                &password,
+                input.ssl_enabled,
+                input.ssl_ca_path.as_deref(),
+                input.ssl_cert_path.as_deref(),
+                input.ssl_key_path.as_deref(),
             )
-            .await
-            .map_err(AppError::from)?;
-        ("127.0.0.1".to_owned(), local_port)
-    } else {
-        (input.host.clone(), input.port as u16)
-    };
-
-    let start = std::time::Instant::now();
-
-    let test_result = connections
-        .test_connect(
-            &input.db_type,
-            &connect_host,
-            connect_port,
-            &input.database,
-            &input.username,
-            &password,
-            input.ssl_enabled,
-            input.ssl_ca_path.as_deref(),
-            input.ssl_cert_path.as_deref(),
-            input.ssl_key_path.as_deref(),
-        )
-        .await;
+            .await;
+        Ok::<_, AppError>((result, start.elapsed().as_millis() as u64))
+    }
+    .await;
 
     tunnels.destroy_tunnel(&tunnel_key);
-    let latency_ms = start.elapsed().as_millis() as u64;
+    if run_hooks {
+        run_after_disconnect(input.after_disconnect_command.as_deref()).await;
+    }
+    let (test_result, latency_ms) = test_result?;
 
     Ok(match test_result {
         Ok(()) => ConnectionTestResult {
@@ -666,12 +767,54 @@ pub async fn connections_test_unsaved(
 
 /// Open a connection pool for the given profile.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn connections_connect(
     app: tauri::AppHandle,
     sqlite: State<'_, SqlitePool>,
     connections: State<'_, Arc<ConnectionManager>>,
     transactions: State<'_, Arc<crate::transactions::TransactionManager>>,
     tunnels: State<'_, Arc<SshTunnelManager>>,
+    hooks: State<'_, Arc<ConnectionHooks>>,
+    id: String,
+) -> Result<(), AppError> {
+    let result = connect_saved(
+        app,
+        sqlite,
+        connections.clone(),
+        transactions,
+        tunnels,
+        hooks.clone(),
+        id.clone(),
+    )
+    .await;
+    if result.is_err() {
+        close_hooks_after_failed_connect(&hooks, &connections, &id);
+    }
+    result
+}
+
+/// After a failed connect, runs the connection's after-command (undoing what
+/// its before-command set up) unless a pool for it is still active. This
+/// covers a failed reconnect too: the disconnect before it keeps the hooks
+/// open, and they'd otherwise stay open with nothing using them.
+fn close_hooks_after_failed_connect(
+    hooks: &ConnectionHooks,
+    connections: &ConnectionManager,
+    id: &str,
+) {
+    if !connections.is_active(id) {
+        hooks.close(id);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn connect_saved(
+    app: tauri::AppHandle,
+    sqlite: State<'_, SqlitePool>,
+    connections: State<'_, Arc<ConnectionManager>>,
+    transactions: State<'_, Arc<crate::transactions::TransactionManager>>,
+    tunnels: State<'_, Arc<SshTunnelManager>>,
+    hooks: State<'_, Arc<ConnectionHooks>>,
     id: String,
 ) -> Result<(), AppError> {
     let row =
@@ -694,59 +837,79 @@ pub async fn connections_connect(
         resolve_credentials(sqlite.inner(), &row, row.active_account_id.as_deref(), &secrets)
             .await?;
 
-    let (connect_host, connect_port, new_tunnel) = if row.ssh_enabled {
-        if let Some(port) = tunnels.local_port(&id) {
-            ("127.0.0.1".to_owned(), port, false)
+    // The before-command runs only when the connection goes from closed to
+    // open, ahead of the SSH tunnel (which may depend on it). Reconnecting an
+    // open connection (e.g. after switching account) skips it. It waits for
+    // an after-command still running from a recent disconnect, which could
+    // otherwise tear down what it sets up.
+    let run_hooks = !hooks.is_open(&id) && !connections.is_active(&id);
+    if run_hooks {
+        hooks.wait_for_after_command(&id, COMMAND_TIMEOUT).await;
+        run_before_connect(row.before_connect_command.as_deref()).await?;
+        hooks.mark_open(&id, row.after_disconnect_command.as_deref());
+    }
+
+    let connected = async {
+        let (connect_host, connect_port, new_tunnel) = if row.ssh_enabled {
+            if let Some(port) = tunnels.local_port(&id) {
+                ("127.0.0.1".to_owned(), port, false)
+            } else {
+                let ssh_host = row
+                    .ssh_host
+                    .clone()
+                    .ok_or_else(|| AppError::new("SSH_ERROR", "SSH host not set"))?;
+                let ssh_port = row.ssh_port.unwrap_or(22) as u16;
+                let ssh_user = row
+                    .ssh_user
+                    .clone()
+                    .ok_or_else(|| AppError::new("SSH_ERROR", "SSH user not set"))?;
+                let auth_type = row.ssh_auth_type.as_deref().unwrap_or("key");
+                let (ssh_password, ssh_key_passphrase) = ssh_secrets(auth_type, &secrets)?;
+
+                let port = tunnels
+                    .create_tunnel(
+                        &id,
+                        &ssh_host,
+                        ssh_port,
+                        &ssh_user,
+                        ssh_password,
+                        row.ssh_key_path.clone(),
+                        ssh_key_passphrase,
+                        &row.host,
+                        row.port as u16,
+                    )
+                    .await
+                    .map_err(AppError::from)?;
+                ("127.0.0.1".to_owned(), port, true)
+            }
         } else {
-            let ssh_host = row
-                .ssh_host
-                .ok_or_else(|| AppError::new("SSH_ERROR", "SSH host not set"))?;
-            let ssh_port = row.ssh_port.unwrap_or(22) as u16;
-            let ssh_user = row
-                .ssh_user
-                .ok_or_else(|| AppError::new("SSH_ERROR", "SSH user not set"))?;
-            let auth_type = row.ssh_auth_type.as_deref().unwrap_or("key");
-            let (ssh_password, ssh_key_passphrase) = ssh_secrets(auth_type, &secrets)?;
+            (row.host.clone(), row.port as u16, false)
+        };
 
-            let port = tunnels
-                .create_tunnel(
-                    &id,
-                    &ssh_host,
-                    ssh_port,
-                    &ssh_user,
-                    ssh_password,
-                    row.ssh_key_path.clone(),
-                    ssh_key_passphrase,
-                    &row.host,
-                    row.port as u16,
-                )
-                .await
-                .map_err(AppError::from)?;
-            ("127.0.0.1".to_owned(), port, true)
-        }
-    } else {
-        (row.host.clone(), row.port as u16, false)
-    };
-
-    connections
-        .connect(
-            &id,
-            &row.name,
-            &row.db_type,
-            &connect_host,
-            connect_port,
-            &row.database,
-            &username,
-            &password,
-            row.pool_max as u32,
-            row.ssl_enabled,
-            row.ssl_ca_path.as_deref(),
-            row.ssl_cert_path.as_deref(),
-            row.ssl_key_path.as_deref(),
-            row.read_only,
-        )
-        .await
-        .map_err(AppError::from)?;
+        connections
+            .connect(
+                &id,
+                &row.name,
+                &row.db_type,
+                &connect_host,
+                connect_port,
+                &row.database,
+                &username,
+                &password,
+                row.pool_max as u32,
+                row.ssl_enabled,
+                row.ssl_ca_path.as_deref(),
+                row.ssl_cert_path.as_deref(),
+                row.ssl_key_path.as_deref(),
+                row.read_only,
+            )
+            .await
+            .map_err(AppError::from)?;
+        Ok::<_, AppError>(new_tunnel)
+    }
+    .await;
+    // On failure, `connections_connect` undoes what the before-command set up.
+    let new_tunnel = connected?;
 
     // When a new SSH tunnel was created, watch for unexpected exits so we can
     // clean up the pool and notify the frontend without waiting for a failed query.
@@ -756,6 +919,7 @@ pub async fn connections_connect(
             let connections_clone = connections.inner().clone();
             let transactions_clone = transactions.inner().clone();
             let tunnels_clone = tunnels.inner().clone();
+            let hooks_clone = hooks.inner().clone();
             let app_clone = app.clone();
             tokio::spawn(async move {
                 if exit_rx.changed().await.is_err() {
@@ -766,6 +930,7 @@ pub async fn connections_connect(
                 if tunnels_clone.destroy_tunnel(&id_clone) {
                     transactions_clone.remove(&id_clone);
                     connections_clone.disconnect(&id_clone).await;
+                    hooks_clone.close(&id_clone);
                     let _ = app_clone.emit("connection:ssh-dropped", &id_clone);
                 }
             });
@@ -779,6 +944,7 @@ pub async fn connections_connect(
         let connections_clone = connections.inner().clone();
         let transactions_clone = transactions.inner().clone();
         let tunnels_clone = tunnels.inner().clone();
+        let hooks_clone = hooks.inner().clone();
         let app_clone = app.clone();
         tokio::spawn(async move {
             loop {
@@ -791,6 +957,7 @@ pub async fn connections_connect(
                         transactions_clone.remove(&id_clone);
                         tunnels_clone.destroy_tunnel(&id_clone);
                         connections_clone.disconnect(&id_clone).await;
+                        hooks_clone.close(&id_clone);
                         let _ = app_clone.emit("connection:ping-failed", &id_clone);
                     }
                     break;
@@ -808,11 +975,13 @@ pub async fn connections_connect(
 /// `connection_profiles`, so it vanishes once disconnected instead of
 /// lingering in the saved connection list.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn connections_connect_unsaved(
     app: tauri::AppHandle,
     connections: State<'_, Arc<ConnectionManager>>,
     transactions: State<'_, Arc<crate::transactions::TransactionManager>>,
     tunnels: State<'_, Arc<SshTunnelManager>>,
+    hooks: State<'_, Arc<ConnectionHooks>>,
     input: ConnectionProfileInput,
     password: Option<String>,
     ssh_password: Option<String>,
@@ -822,57 +991,68 @@ pub async fn connections_connect_unsaved(
     let pool_max = input.pool_max.unwrap_or(5);
     let password = password.unwrap_or_default();
 
-    let (connect_host, connect_port) = if input.ssh_enabled {
-        let ssh_host = input
-            .ssh_host
-            .clone()
-            .ok_or_else(|| AppError::new("SSH_ERROR", "SSH host not set"))?;
-        let ssh_port = input.ssh_port.unwrap_or(22) as u16;
-        let ssh_user = input
-            .ssh_user
-            .clone()
-            .ok_or_else(|| AppError::new("SSH_ERROR", "SSH user not set"))?;
-        let auth_type = input.ssh_auth_type.as_deref().unwrap_or("key");
-        let ssh_pass = (auth_type == "password").then_some(ssh_password).flatten();
+    run_before_connect(input.before_connect_command.as_deref()).await?;
+    hooks.mark_open(&id, input.after_disconnect_command.as_deref());
 
-        let local_port = tunnels
-            .create_tunnel(
+    let connected = async {
+        let (connect_host, connect_port) = if input.ssh_enabled {
+            let ssh_host = input
+                .ssh_host
+                .clone()
+                .ok_or_else(|| AppError::new("SSH_ERROR", "SSH host not set"))?;
+            let ssh_port = input.ssh_port.unwrap_or(22) as u16;
+            let ssh_user = input
+                .ssh_user
+                .clone()
+                .ok_or_else(|| AppError::new("SSH_ERROR", "SSH user not set"))?;
+            let auth_type = input.ssh_auth_type.as_deref().unwrap_or("key");
+            let ssh_pass = (auth_type == "password").then_some(ssh_password).flatten();
+
+            let local_port = tunnels
+                .create_tunnel(
+                    &id,
+                    &ssh_host,
+                    ssh_port,
+                    &ssh_user,
+                    ssh_pass,
+                    input.ssh_key_path.clone(),
+                    None,
+                    &input.host,
+                    input.port as u16,
+                )
+                .await
+                .map_err(AppError::from)?;
+            ("127.0.0.1".to_owned(), local_port)
+        } else {
+            (input.host.clone(), input.port as u16)
+        };
+
+        connections
+            .connect(
                 &id,
-                &ssh_host,
-                ssh_port,
-                &ssh_user,
-                ssh_pass,
-                input.ssh_key_path.clone(),
-                None,
-                &input.host,
-                input.port as u16,
+                &input.name,
+                &input.db_type,
+                &connect_host,
+                connect_port,
+                &input.database,
+                &input.username,
+                &password,
+                pool_max as u32,
+                input.ssl_enabled,
+                input.ssl_ca_path.as_deref(),
+                input.ssl_cert_path.as_deref(),
+                input.ssl_key_path.as_deref(),
+                input.read_only,
             )
             .await
-            .map_err(AppError::from)?;
-        ("127.0.0.1".to_owned(), local_port)
-    } else {
-        (input.host.clone(), input.port as u16)
-    };
-
-    connections
-        .connect(
-            &id,
-            &input.name,
-            &input.db_type,
-            &connect_host,
-            connect_port,
-            &input.database,
-            &input.username,
-            &password,
-            pool_max as u32,
-            input.ssl_enabled,
-            input.ssl_ca_path.as_deref(),
-            input.ssl_cert_path.as_deref(),
-            input.ssl_key_path.as_deref(),
-            input.read_only,
-        )
-        .await
-        .map_err(AppError::from)?;
+            .map_err(AppError::from)
+    }
+    .await;
+    if let Err(e) = connected {
+        // Undo what the before-command set up.
+        hooks.close(&id);
+        return Err(e);
+    }
 
     // Watch for unexpected SSH tunnel exits, same as a saved connection.
     if input.ssh_enabled {
@@ -881,6 +1061,7 @@ pub async fn connections_connect_unsaved(
             let connections_clone = connections.inner().clone();
             let transactions_clone = transactions.inner().clone();
             let tunnels_clone = tunnels.inner().clone();
+            let hooks_clone = hooks.inner().clone();
             let app_clone = app.clone();
             tokio::spawn(async move {
                 if exit_rx.changed().await.is_err() {
@@ -889,6 +1070,7 @@ pub async fn connections_connect_unsaved(
                 if tunnels_clone.destroy_tunnel(&id_clone) {
                     transactions_clone.remove(&id_clone);
                     connections_clone.disconnect(&id_clone).await;
+                    hooks_clone.close(&id_clone);
                     let _ = app_clone.emit("connection:ssh-dropped", &id_clone);
                 }
             });
@@ -901,6 +1083,7 @@ pub async fn connections_connect_unsaved(
         let connections_clone = connections.inner().clone();
         let transactions_clone = transactions.inner().clone();
         let tunnels_clone = tunnels.inner().clone();
+        let hooks_clone = hooks.inner().clone();
         let app_clone = app.clone();
         tokio::spawn(async move {
             loop {
@@ -913,6 +1096,7 @@ pub async fn connections_connect_unsaved(
                         transactions_clone.remove(&id_clone);
                         tunnels_clone.destroy_tunnel(&id_clone);
                         connections_clone.disconnect(&id_clone).await;
+                        hooks_clone.close(&id_clone);
                         let _ = app_clone.emit("connection:ping-failed", &id_clone);
                     }
                     break;
@@ -955,22 +1139,34 @@ pub async fn connections_connect_unsaved(
         default_account_name: None,
         accounts: Vec::new(),
         active_account_id: None,
+        before_connect_command: non_blank(input.before_connect_command.as_deref())
+            .map(str::to_owned),
+        after_disconnect_command: non_blank(input.after_disconnect_command.as_deref())
+            .map(str::to_owned),
     })
 }
 
 /// Close the connection pool for the given profile.
 /// Also removes any active transaction for this connection — the underlying
 /// DB connection is dropped, which causes the server to roll back automatically.
+///
+/// The connection's after-disconnecting command runs in the background,
+/// unless `keep_hooks` is set because the caller is about to reconnect.
 #[tauri::command]
 pub async fn connections_disconnect(
     connections: State<'_, Arc<ConnectionManager>>,
     transactions: State<'_, Arc<crate::transactions::TransactionManager>>,
     tunnels: State<'_, Arc<SshTunnelManager>>,
+    hooks: State<'_, Arc<ConnectionHooks>>,
     id: String,
+    keep_hooks: Option<bool>,
 ) -> Result<(), AppError> {
     transactions.remove(&id);
     connections.disconnect(&id).await;
     tunnels.destroy_tunnel(&id);
+    if !keep_hooks.unwrap_or(false) {
+        hooks.close(&id);
+    }
     Ok(())
 }
 
@@ -1135,12 +1331,14 @@ pub async fn connections_duplicate(
             id, group_id, name, db_type, host, port, database, username, color,
             read_only, ssh_enabled, ssh_host, ssh_port, ssh_user, ssh_auth_type, ssh_key_path,
             ssl_enabled, ssl_ca_path, ssl_cert_path, ssl_key_path,
-            pool_max, ping_interval, safe_mode, created_at, updated_at
+            pool_max, ping_interval, safe_mode, created_at, updated_at,
+            before_connect_command, after_disconnect_command
         ) VALUES (
             ?, ?, ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?,
-            ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?,
+            ?, ?
         )
         "#,
     )
@@ -1169,6 +1367,8 @@ pub async fn connections_duplicate(
     .bind(row.safe_mode)
     .bind(&now)
     .bind(&now)
+    .bind(&row.before_connect_command)
+    .bind(&row.after_disconnect_command)
     .execute(sqlite.inner())
     .await
     .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
@@ -1429,6 +1629,18 @@ pub struct ConnectionExportEntry {
     /// Extra login accounts. Absent in files from older versions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<ConnectionExportAccount>,
+    #[serde(
+        rename = "beforeConnectCommand",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub before_connect_command: Option<String>,
+    #[serde(
+        rename = "afterDisconnectCommand",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub after_disconnect_command: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1449,6 +1661,17 @@ pub struct ConnectionExportFile {
 #[derive(Debug, Serialize)]
 pub struct ConnectionImportResult {
     pub imported: u32,
+}
+
+/// The shell commands of a connection in an import file, shown to the user
+/// before importing so they can decide whether to keep them.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct ImportedConnectionCommands {
+    pub name: String,
+    #[serde(rename = "beforeConnectCommand")]
+    pub before_connect_command: Option<String>,
+    #[serde(rename = "afterDisconnectCommand")]
+    pub after_disconnect_command: Option<String>,
 }
 
 // ── Export command ────────────────────────────────────────────────────────────
@@ -1526,6 +1749,8 @@ pub async fn connections_export(
                 passwords,
                 default_account_name: row.default_account_name,
                 accounts,
+                before_connect_command: row.before_connect_command,
+                after_disconnect_command: row.after_disconnect_command,
             });
         }
     }
@@ -1620,27 +1845,82 @@ pub async fn connections_copy_db_url_to_clipboard(
 
 // ── Import command ────────────────────────────────────────────────────────────
 
+fn read_export_file(file_path: &str) -> Result<ConnectionExportFile, AppError> {
+    let json =
+        std::fs::read_to_string(file_path).map_err(|e| AppError::new("IO_ERROR", e.to_string()))?;
+
+    serde_json::from_str(&json).map_err(|e| {
+        AppError::new(
+            "PARSE_ERROR",
+            format!("Invalid connection export file: {e}"),
+        )
+    })
+}
+
+/// The connections in an import file that have before/after shell commands.
+fn commands_in_export_file(file: &ConnectionExportFile) -> Vec<ImportedConnectionCommands> {
+    file.connections
+        .iter()
+        .filter_map(|entry| {
+            let before = non_blank(entry.before_connect_command.as_deref());
+            let after = non_blank(entry.after_disconnect_command.as_deref());
+            (before.is_some() || after.is_some()).then(|| ImportedConnectionCommands {
+                name: entry.name.clone(),
+                before_connect_command: before.map(str::to_owned),
+                after_disconnect_command: after.map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+/// List the shell commands that importing a file would bring in, so the user
+/// can see them and choose whether to import them.
+#[tauri::command]
+pub async fn connections_import_preview(
+    file_path: String,
+) -> Result<Vec<ImportedConnectionCommands>, AppError> {
+    Ok(commands_in_export_file(&read_export_file(&file_path)?))
+}
+
 /// Import connection profiles from a JSON file produced by `connections_export`.
 /// Any embedded passwords are stored in the OS keychain.
+///
+/// The file's before/after shell commands are dropped unless `import_commands`
+/// is true: they'd run on Connect, and the user didn't write them.
 #[tauri::command]
 pub async fn connections_import(
     sqlite: State<'_, SqlitePool>,
     connections: State<'_, Arc<ConnectionManager>>,
     file_path: String,
+    import_commands: Option<bool>,
 ) -> Result<ConnectionImportResult, AppError> {
-    let json = std::fs::read_to_string(&file_path)
-        .map_err(|e| AppError::new("IO_ERROR", e.to_string()))?;
+    let export_file = read_export_file(&file_path)?;
+    import_export_file(
+        sqlite.inner(),
+        &connections,
+        export_file,
+        import_commands.unwrap_or(false),
+    )
+    .await
+}
 
-    let export_file: ConnectionExportFile = serde_json::from_str(&json).map_err(|e| {
-        AppError::new(
-            "PARSE_ERROR",
-            format!("Invalid connection export file: {e}"),
-        )
-    })?;
-
+async fn import_export_file(
+    sqlite: &SqlitePool,
+    connections: &ConnectionManager,
+    export_file: ConnectionExportFile,
+    import_commands: bool,
+) -> Result<ConnectionImportResult, AppError> {
     let mut imported = 0u32;
 
     for entry in export_file.connections {
+        let (before_connect_command, after_disconnect_command) = if import_commands {
+            (
+                entry.before_connect_command.clone(),
+                entry.after_disconnect_command.clone(),
+            )
+        } else {
+            (None, None)
+        };
         let id = Uuid::new_v4().to_string();
         let now = chrono::Utc::now().to_rfc3339();
 
@@ -1650,12 +1930,14 @@ pub async fn connections_import(
                 id, group_id, name, db_type, host, port, database, username, color,
                 read_only, ssh_enabled, ssh_host, ssh_port, ssh_user, ssh_auth_type, ssh_key_path,
                 ssl_enabled, ssl_ca_path, ssl_cert_path, ssl_key_path,
-                pool_max, ping_interval, safe_mode, created_at, updated_at
+                pool_max, ping_interval, safe_mode, created_at, updated_at,
+                before_connect_command, after_disconnect_command
             ) VALUES (
                 ?, NULL, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?,
-                ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?,
+                ?, ?
             )
             "#,
         )
@@ -1683,7 +1965,9 @@ pub async fn connections_import(
         .bind(entry.safe_mode)
         .bind(&now)
         .bind(&now)
-        .execute(sqlite.inner())
+        .bind(command_to_store(&before_connect_command))
+        .bind(command_to_store(&after_disconnect_command))
+        .execute(sqlite)
         .await
         .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
 
@@ -1706,14 +1990,14 @@ pub async fn connections_import(
             sqlx::query("UPDATE connection_profiles SET default_account_name = ? WHERE id = ?")
                 .bind(&entry.default_account_name)
                 .bind(&id)
-                .execute(sqlite.inner())
+                .execute(sqlite)
                 .await
                 .map_err(|e| AppError::new("DB_ERROR", e.to_string()))?;
         }
         for (position, account) in entry.accounts.into_iter().enumerate() {
             let account_id = Uuid::new_v4().to_string();
             insert_account(
-                sqlite.inner(),
+                sqlite,
                 &account_id,
                 &id,
                 &account.name,
@@ -2351,5 +2635,185 @@ mod tests {
                 .unwrap();
 
         assert_eq!(row.parent_id.as_deref(), Some("rg-par"));
+    }
+
+    // ── Before/after commands ─────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn existing_profiles_have_no_commands() {
+        let pool = setup_db().await;
+        let row = insert_profile(&pool, "p-cmd", "Server").await;
+        assert_eq!(row.before_connect_command, None);
+        assert_eq!(row.after_disconnect_command, None);
+    }
+
+    #[test]
+    fn profile_input_without_commands_deserializes() {
+        let input: ConnectionProfileInput = serde_json::from_value(serde_json::json!({
+            "name": "n", "dbType": "postgres", "host": "h", "port": 5432,
+            "database": "d", "username": "u", "color": null,
+        }))
+        .unwrap();
+        assert_eq!(input.before_connect_command, None);
+        assert_eq!(input.after_disconnect_command, None);
+
+        let input: ConnectionProfileInput = serde_json::from_value(serde_json::json!({
+            "name": "n", "dbType": "postgres", "host": "h", "port": 5432,
+            "database": "d", "username": "u", "color": null,
+            "beforeConnectCommand": "amo staging && amo ssh",
+            "afterDisconnectCommand": "amo ssh stop",
+        }))
+        .unwrap();
+        assert_eq!(
+            input.before_connect_command.as_deref(),
+            Some("amo staging && amo ssh")
+        );
+        assert_eq!(
+            input.after_disconnect_command.as_deref(),
+            Some("amo ssh stop")
+        );
+    }
+
+    #[test]
+    fn blank_commands_are_stored_as_none() {
+        assert_eq!(command_to_store(&None), None);
+        assert_eq!(command_to_store(&Some("   ".to_owned())), None);
+        assert_eq!(
+            command_to_store(&Some(" amo ssh ".to_owned())),
+            Some("amo ssh")
+        );
+    }
+
+    #[test]
+    fn export_entry_commands_round_trip_and_default_to_none() {
+        let old_file = serde_json::json!({
+            "name": "n", "dbType": "postgres", "host": "h", "port": 5432,
+            "database": "d", "username": "u", "color": null, "readOnly": false,
+            "sshEnabled": false, "sshHost": null, "sshPort": null, "sshUser": null,
+            "sshAuthType": null, "sshKeyPath": null, "sslEnabled": false,
+            "sslCaPath": null, "sslCertPath": null, "sslKeyPath": null,
+            "poolMax": 5, "pingInterval": null,
+        });
+        let mut entry: ConnectionExportEntry = serde_json::from_value(old_file).unwrap();
+        assert_eq!(entry.before_connect_command, None);
+        assert_eq!(entry.after_disconnect_command, None);
+        let json = serde_json::to_value(&entry).unwrap();
+        assert!(json.get("beforeConnectCommand").is_none());
+
+        entry.before_connect_command = Some("amo ssh".to_owned());
+        entry.after_disconnect_command = Some("amo ssh stop".to_owned());
+        let json = serde_json::to_string(&entry).unwrap();
+        let back: ConnectionExportEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.before_connect_command.as_deref(), Some("amo ssh"));
+        assert_eq!(
+            back.after_disconnect_command.as_deref(),
+            Some("amo ssh stop")
+        );
+    }
+
+    fn export_file_with_commands() -> ConnectionExportFile {
+        let entry = |name: &str, before: Option<&str>, after: Option<&str>| {
+            serde_json::json!({
+                "name": name, "dbType": "postgres", "host": "h", "port": 5432,
+                "database": "d", "username": "u", "color": null, "readOnly": false,
+                "sshEnabled": false, "sshHost": null, "sshPort": null, "sshUser": null,
+                "sshAuthType": null, "sshKeyPath": null, "sslEnabled": false,
+                "sslCaPath": null, "sslCertPath": null, "sslKeyPath": null,
+                "poolMax": 5, "pingInterval": null,
+                "beforeConnectCommand": before, "afterDisconnectCommand": after,
+            })
+        };
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "connections": [
+                entry("tunnelled", Some("amo ssh"), Some("amo ssh stop")),
+                entry("plain", None, Some("  ")),
+                entry("after-only", None, Some("cleanup")),
+            ],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn import_preview_lists_only_connections_with_commands() {
+        let commands = commands_in_export_file(&export_file_with_commands());
+        assert_eq!(
+            commands,
+            vec![
+                ImportedConnectionCommands {
+                    name: "tunnelled".to_owned(),
+                    before_connect_command: Some("amo ssh".to_owned()),
+                    after_disconnect_command: Some("amo ssh stop".to_owned()),
+                },
+                ImportedConnectionCommands {
+                    name: "after-only".to_owned(),
+                    before_connect_command: None,
+                    after_disconnect_command: Some("cleanup".to_owned()),
+                },
+            ]
+        );
+        let json = serde_json::to_value(&commands[0]).unwrap();
+        assert_eq!(json["beforeConnectCommand"], "amo ssh");
+        assert_eq!(json["afterDisconnectCommand"], "amo ssh stop");
+    }
+
+    async fn imported_commands(pool: &SqlitePool) -> Vec<(String, Option<String>, Option<String>)> {
+        sqlx::query_as(
+            "SELECT name, before_connect_command, after_disconnect_command
+             FROM connection_profiles ORDER BY name",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn import_drops_shell_commands_unless_asked_to_keep_them() {
+        let pool = setup_db().await;
+        let connections = ConnectionManager::new();
+        let result = import_export_file(&pool, &connections, export_file_with_commands(), false)
+            .await
+            .unwrap();
+        assert_eq!(result.imported, 3);
+        for (name, before, after) in imported_commands(&pool).await {
+            assert_eq!((before, after), (None, None), "{name} kept its commands");
+        }
+
+        let pool = setup_db().await;
+        import_export_file(&pool, &connections, export_file_with_commands(), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            imported_commands(&pool).await,
+            vec![
+                ("after-only".to_owned(), None, Some("cleanup".to_owned())),
+                ("plain".to_owned(), None, None),
+                (
+                    "tunnelled".to_owned(),
+                    Some("amo ssh".to_owned()),
+                    Some("amo ssh stop".to_owned())
+                ),
+            ]
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn failed_connect_closes_hooks_left_open_by_a_reconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let stopped = dir.path().join("stopped");
+        let hooks = ConnectionHooks::default();
+        let connections = ConnectionManager::new();
+        // As left by `connections_disconnect` with `keep_hooks` before a
+        // reconnect: hooks open, no pool.
+        hooks.mark_open("c1", Some(&format!("touch '{}'", stopped.display())));
+
+        close_hooks_after_failed_connect(&hooks, &connections, "c1");
+
+        assert!(!hooks.is_open("c1"));
+        hooks
+            .wait_for_after_command("c1", std::time::Duration::from_secs(10))
+            .await;
+        assert!(stopped.exists(), "the after-command should have run");
     }
 }

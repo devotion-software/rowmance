@@ -36,6 +36,9 @@
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import ExportConnectionsDialog from './ExportConnectionsDialog.svelte';
+  import ImportCommandsDialog from './ImportCommandsDialog.svelte';
+  import { importConnectionFiles } from '$lib/utils/importConnectionFiles';
+  import type { ImportedConnectionCommands } from '$lib/tauri/connections';
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
   import Select from '$lib/components/ui/Select.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
@@ -626,6 +629,23 @@
   let exportSingleId = $state<string | null>(null);
   let exportPreselectIds = $state<string[] | null>(null);
 
+  // Shell commands found in files being imported, awaiting the user's choice.
+  let importCommandsPrompt = $state<{
+    commands: ImportedConnectionCommands[];
+    resolve: (_importCommands: boolean | null) => void;
+  } | null>(null);
+
+  function askToImportCommands(commands: ImportedConnectionCommands[]): Promise<boolean | null> {
+    return new Promise((resolve) => {
+      importCommandsPrompt = { commands, resolve };
+    });
+  }
+
+  function answerImportCommands(importCommands: boolean | null) {
+    importCommandsPrompt?.resolve(importCommands);
+    importCommandsPrompt = null;
+  }
+
   async function handleImportConnections() {
     closeAllCtx();
     const files = await openFileDialog({
@@ -636,16 +656,9 @@
     const paths = Array.isArray(files) ? files : [files];
     if (paths.length === 0) return;
 
-    let totalImported = 0;
-    const errors: string[] = [];
-    for (const filePath of paths) {
-      try {
-        const result = await connectionsApi.importConnections(filePath);
-        totalImported += result.imported;
-      } catch (err) {
-        errors.push(errorMessage(err));
-      }
-    }
+    const result = await importConnectionFiles(paths, askToImportCommands);
+    if (!result) return;
+    const { imported: totalImported, errors } = result;
 
     await connectionStore.load();
 
@@ -1033,6 +1046,8 @@
       sslCertPath: profile.sslCertPath,
       sslKeyPath: profile.sslKeyPath,
       poolMax: profile.poolMax,
+      beforeConnectCommand: profile.beforeConnectCommand,
+      afterDisconnectCommand: profile.afterDisconnectCommand,
     });
   }
 
@@ -3263,6 +3278,14 @@
     requireTypedText={confirmState.requireTypedText}
     onconfirm={confirmState.onconfirm}
     oncancel={() => (confirmState = null)}
+  />
+{/if}
+
+{#if importCommandsPrompt}
+  <ImportCommandsDialog
+    commands={importCommandsPrompt.commands}
+    onconfirm={(importCommands) => answerImportCommands(importCommands)}
+    oncancel={() => answerImportCommands(null)}
   />
 {/if}
 

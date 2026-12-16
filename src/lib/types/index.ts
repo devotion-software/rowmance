@@ -179,6 +179,10 @@ export interface ConnectionProfile {
   accounts: ConnectionAccount[];
   /** The account used to connect; null means the default account. */
   activeAccountId: string | null;
+  /** Shell command run before connecting (e.g. to start a VPN or port-forward). */
+  beforeConnectCommand: string | null;
+  /** Shell command run after disconnecting (e.g. to stop it again). */
+  afterDisconnectCommand: string | null;
   /** True for a connection opened via "Don't save this connection" — never
    * persisted to SQLite; disappears from the list once disconnected. */
   unsaved?: boolean;
@@ -209,6 +213,8 @@ export interface ConnectionProfileInput {
   poolMax?: number;
   pingInterval?: number | null;
   safeMode?: boolean;
+  beforeConnectCommand?: string | null;
+  afterDisconnectCommand?: string | null;
 }
 
 export interface ConnectionGroup {

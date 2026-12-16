@@ -12,6 +12,8 @@ import {
   listConnectionGroups,
   createConnectionGroup,
   deleteConnectionGroup,
+  previewConnectionImport,
+  importConnections,
 } from './connections';
 
 const mockInvoke = vi.mocked(invoke);
@@ -97,6 +99,15 @@ describe('disconnectFromDatabase', () => {
     await disconnectFromDatabase('d-id');
     expect(mockInvoke).toHaveBeenCalledWith('connections_disconnect', { id: 'd-id' });
   });
+
+  it('passes keepHooks when reconnecting', async () => {
+    mockInvoke.mockResolvedValue(undefined);
+    await disconnectFromDatabase('d-id', true);
+    expect(mockInvoke).toHaveBeenCalledWith('connections_disconnect', {
+      id: 'd-id',
+      keepHooks: true,
+    });
+  });
 });
 
 describe('listActiveConnections', () => {
@@ -139,5 +150,35 @@ describe('deleteConnectionGroup', () => {
     mockInvoke.mockResolvedValue(undefined);
     await deleteConnectionGroup('g-id');
     expect(mockInvoke).toHaveBeenCalledWith('connection_groups_delete', { id: 'g-id' });
+  });
+});
+
+describe('previewConnectionImport', () => {
+  it('invokes connections_import_preview with the file path', async () => {
+    const commands = [
+      { name: 'db', beforeConnectCommand: 'amo ssh', afterDisconnectCommand: null },
+    ];
+    mockInvoke.mockResolvedValue(commands);
+    const result = await previewConnectionImport('/tmp/c.json');
+    expect(mockInvoke).toHaveBeenCalledWith('connections_import_preview', {
+      filePath: '/tmp/c.json',
+    });
+    expect(result).toBe(commands);
+  });
+});
+
+describe('importConnections', () => {
+  it('leaves out shell commands unless asked to import them', async () => {
+    mockInvoke.mockResolvedValue({ imported: 1 });
+    await importConnections('/tmp/c.json');
+    expect(mockInvoke).toHaveBeenCalledWith('connections_import', {
+      filePath: '/tmp/c.json',
+      importCommands: false,
+    });
+    await importConnections('/tmp/c.json', true);
+    expect(mockInvoke).toHaveBeenLastCalledWith('connections_import', {
+      filePath: '/tmp/c.json',
+      importCommands: true,
+    });
   });
 });

@@ -10,6 +10,7 @@ mod lib_sql;
 mod sessions;
 mod transactions;
 
+use connections::hooks::{ConnectionHooks, QUIT_TIMEOUT};
 use connections::pool_manager::ConnectionManager;
 use connections::ssh_tunnel::SshTunnelManager;
 use sessions::SessionManager;
@@ -322,6 +323,7 @@ pub fn run() {
 
             let connection_manager = ConnectionManager::new();
             let ssh_tunnel_manager = SshTunnelManager::new();
+            let connection_hooks = ConnectionHooks::new();
 
             // Pre-register all profile names so error messages use the human-readable
             // name even for connections that haven't been opened yet this session.
@@ -342,6 +344,7 @@ pub fn run() {
             app.manage(sqlite);
             app.manage(connection_manager);
             app.manage(ssh_tunnel_manager);
+            app.manage(connection_hooks);
             app.manage(transaction_manager);
             app.manage(session_manager);
 
@@ -373,6 +376,7 @@ pub fn run() {
             commands::connections::connection_groups_reorder,
             commands::connections::connections_export,
             commands::connections::connections_import,
+            commands::connections::connections_import_preview,
             commands::connections::connections_get_db_url,
             commands::connections::connections_copy_db_url_to_clipboard,
             commands::connections::connections_duplicate,
@@ -535,6 +539,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Rowmance")
         .run(|app, event| {
+            // Run the after-disconnecting commands of connections still open,
+            // waiting for them since the process is about to end (with a short
+            // timeout so quitting doesn't look hung).
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(hooks) = app.try_state::<std::sync::Arc<ConnectionHooks>>() {
+                    tauri::async_runtime::block_on(hooks.close_all(QUIT_TIMEOUT));
+                }
+            }
             #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
             if let tauri::RunEvent::Opened { urls } = event {
                 let paths: Vec<String> = urls

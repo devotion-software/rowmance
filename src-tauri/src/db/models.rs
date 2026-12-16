@@ -34,6 +34,8 @@ pub struct ConnectionProfileRow {
     pub updated_at: String,
     pub default_account_name: Option<String>,
     pub active_account_id: Option<String>,
+    pub before_connect_command: Option<String>,
+    pub after_disconnect_command: Option<String>,
 }
 
 /// An extra login account for a connection (see 0028_add_connection_accounts.sql).

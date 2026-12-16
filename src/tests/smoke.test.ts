@@ -81,6 +81,8 @@ function makeProfile(overrides: Partial<ConnectionProfile> = {}): ConnectionProf
     defaultAccountName: null,
     accounts: [],
     activeAccountId: null,
+    beforeConnectCommand: null,
+    afterDisconnectCommand: null,
     ...overrides,
   };
 }

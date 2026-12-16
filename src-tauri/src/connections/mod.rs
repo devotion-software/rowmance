@@ -1,6 +1,7 @@
 pub mod engine;
 pub mod engines;
 pub mod erd;
+pub mod hooks;
 pub mod mysql;
 pub mod oracle;
 pub mod pool_manager;

@@ -54,12 +54,20 @@ export async function testConnection(
   return invoke<ConnectionTestResult>('connections_test', { id, password, accountId });
 }
 
+/** Test a connection from form input. `connectionId` is the saved connection
+ * being edited, if any — its before/after commands are skipped while it's open. */
 export async function testConnectionUnsaved(
   input: ConnectionProfileInput,
   password?: string,
   sshPassword?: string,
+  connectionId?: string,
 ): Promise<ConnectionTestResult> {
-  return invoke<ConnectionTestResult>('connections_test_unsaved', { input, password, sshPassword });
+  return invoke<ConnectionTestResult>('connections_test_unsaved', {
+    input,
+    password,
+    sshPassword,
+    connectionId,
+  });
 }
 
 export async function connectToDatabase(id: string): Promise<void> {
@@ -80,8 +88,10 @@ export async function connectUnsaved(
   });
 }
 
-export async function disconnectFromDatabase(id: string): Promise<void> {
-  return invoke<void>('connections_disconnect', { id });
+/** Close a connection. `keepHooks` skips its after-disconnecting command
+ * (and the next connect's before-command) because it's about to reconnect. */
+export async function disconnectFromDatabase(id: string, keepHooks?: boolean): Promise<void> {
+  return invoke<void>('connections_disconnect', { id, keepHooks });
 }
 
 export async function listActiveConnections(): Promise<string[]> {
@@ -132,8 +142,29 @@ export async function exportConnections(
   return invoke<void>('connections_export', { ids, filePath, includeSensitive });
 }
 
-export async function importConnections(filePath: string): Promise<ConnectionImportResult> {
-  return invoke<ConnectionImportResult>('connections_import', { filePath });
+/** The shell commands of a connection in an import file. */
+export interface ImportedConnectionCommands {
+  name: string;
+  beforeConnectCommand: string | null;
+  afterDisconnectCommand: string | null;
+}
+
+/** Lists the connections in an import file that have before/after shell commands. */
+export async function previewConnectionImport(
+  filePath: string,
+): Promise<ImportedConnectionCommands[]> {
+  return invoke<ImportedConnectionCommands[]>('connections_import_preview', { filePath });
+}
+
+/**
+ * Imports the connections in a file. Their before/after shell commands are
+ * dropped unless `importCommands` is true.
+ */
+export async function importConnections(
+  filePath: string,
+  importCommands = false,
+): Promise<ConnectionImportResult> {
+  return invoke<ConnectionImportResult>('connections_import', { filePath, importCommands });
 }
 
 export async function getConnectionDbUrl(id: string): Promise<string> {

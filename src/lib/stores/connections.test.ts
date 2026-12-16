@@ -88,6 +88,8 @@ function makeProfile(overrides: Partial<ConnectionProfile> = {}): ConnectionProf
     defaultAccountName: null,
     accounts: [],
     activeAccountId: null,
+    beforeConnectCommand: null,
+    afterDisconnectCommand: null,
     ...overrides,
   };
 }
@@ -232,7 +234,7 @@ describe('delete()', () => {
     await store.load();
     await store.delete('active-1');
 
-    expect(mockApi.disconnectFromDatabase).toHaveBeenCalledWith('active-1');
+    expect(mockApi.disconnectFromDatabase).toHaveBeenCalledWith('active-1', false);
     expect(mockApi.deleteConnection).toHaveBeenCalledWith('active-1');
     expect(store.activeIds.has('active-1')).toBe(false);
   });
@@ -284,7 +286,35 @@ describe('disconnect()', () => {
 
     await store.disconnect('dc-1');
     expect(store.activeIds.has('dc-1')).toBe(false);
-    expect(mockApi.disconnectFromDatabase).toHaveBeenCalledWith('dc-1');
+    expect(mockApi.disconnectFromDatabase).toHaveBeenCalledWith('dc-1', false);
+  });
+});
+
+describe('toggleReadOnly()', () => {
+  it('keeps the connection commands and reconnects without re-running them', async () => {
+    const profile = makeProfile({
+      id: 'ro-1',
+      beforeConnectCommand: 'amo ssh',
+      afterDisconnectCommand: 'amo ssh stop',
+    });
+    mockApi.listConnections.mockResolvedValue([profile]);
+    mockApi.listActiveConnections.mockResolvedValue(['ro-1']);
+    mockApi.updateConnection.mockResolvedValue({ ...profile, readOnly: true });
+
+    const store = useConnections();
+    await store.load();
+    await store.toggleReadOnly('ro-1');
+
+    expect(mockApi.updateConnection).toHaveBeenCalledWith(
+      'ro-1',
+      expect.objectContaining({
+        readOnly: true,
+        beforeConnectCommand: 'amo ssh',
+        afterDisconnectCommand: 'amo ssh stop',
+      }),
+    );
+    expect(mockApi.disconnectFromDatabase).toHaveBeenCalledWith('ro-1', true);
+    expect(mockApi.connectToDatabase).toHaveBeenCalledWith('ro-1');
   });
 });
 

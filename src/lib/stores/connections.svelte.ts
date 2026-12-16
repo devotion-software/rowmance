@@ -111,10 +111,12 @@ export function useConnections() {
         sslKeyPath: profile.sslKeyPath,
         poolMax: profile.poolMax,
         safeMode: newReadOnly ? false : profile.safeMode,
+        beforeConnectCommand: profile.beforeConnectCommand,
+        afterDisconnectCommand: profile.afterDisconnectCommand,
       });
       profiles = profiles.map((p) => (p.id === id ? updated : p));
       if (wasActive) {
-        await this.disconnect(id);
+        await this.disconnect(id, true);
         await this.connect(id);
       }
     },
@@ -152,10 +154,12 @@ export function useConnections() {
         sslKeyPath: profile.sslKeyPath,
         poolMax: profile.poolMax,
         safeMode: newSafeMode,
+        beforeConnectCommand: profile.beforeConnectCommand,
+        afterDisconnectCommand: profile.afterDisconnectCommand,
       });
       profiles = profiles.map((p) => (p.id === id ? updated : p));
       if (wasActive && newReadOnly !== profile.readOnly) {
-        await this.disconnect(id);
+        await this.disconnect(id, true);
         await this.connect(id);
       }
     },
@@ -180,7 +184,7 @@ export function useConnections() {
       const updated = await api.setActiveAccount(id, accountId);
       profiles = profiles.map((p) => (p.id === id ? updated : p));
       if (wasActive) {
-        await this.disconnect(id);
+        await this.disconnect(id, true);
         await this.connect(id);
       }
     },
@@ -267,9 +271,12 @@ export function useConnections() {
       return profile;
     },
 
-    /** Close the connection pool for a profile. */
-    async disconnect(id: string): Promise<void> {
-      await api.disconnectFromDatabase(id);
+    /**
+     * Close the connection pool for a profile. Pass `reconnecting` when it will
+     * be reopened straight away, so its before/after commands don't run again.
+     */
+    async disconnect(id: string, reconnecting = false): Promise<void> {
+      await api.disconnectFromDatabase(id, reconnecting);
       activeIds = new Set([...activeIds].filter((i) => i !== id));
       connectedAt = new Map([...connectedAt].filter(([k]) => k !== id));
       transactionIds = new Set([...transactionIds].filter((i) => i !== id));
