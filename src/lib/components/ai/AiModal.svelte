@@ -4,7 +4,7 @@
   Explain mode: automatically explains the provided SQL on open.
 -->
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import Modal from '$lib/components/Modal.svelte';
   import { effectiveAiContextLevel } from '$lib/ai/contextLevel';
   import AiQueryCheckWarning from '$lib/components/ai/AiQueryCheckWarning.svelte';
@@ -20,9 +20,15 @@
   } from '$lib/ai/service';
   import { useConnections } from '$lib/stores/connections.svelte';
   import { useAiChat } from '$lib/stores/aiChat.svelte';
-  import type { AiConversation, AiMessage } from '$lib/types';
+  import {
+    aiModalCache,
+    privateAiModalKey,
+    watchOpenTabs,
+    type AiModalSource,
+    type AiModalUpdate,
+  } from '$lib/stores/aiModalCache.svelte';
+  import type { AiMessage } from '$lib/types';
   import { defaultDialectInfo } from '$lib/utils/dialect';
-  import { errorMessage } from '$lib/utils/errors';
   import { fnv1aHash } from '$lib/utils/hash';
   import { looksLikeSql, stripSqlCodeFence } from '$lib/utils/sql';
   import { marked } from 'marked';
@@ -30,21 +36,29 @@
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import CopyButton from '$lib/components/ui/CopyButton.svelte';
 
-  interface GenerateProps {
+  interface CacheProps {
+    /**
+     * Key in the AI modal cache (see `aiModalCacheKey`) under which the answer
+     * is kept, so it survives the host tab being switched away and back. When
+     * omitted, the answer lives only as long as the modal.
+     */
+    cacheKey?: string;
+  }
+  interface GenerateProps extends CacheProps {
     mode: 'generate';
     connectionId: string;
     database: string;
     oninsert: (_sql: string) => void;
     onclose: () => void;
   }
-  interface ExplainProps {
+  interface ExplainProps extends CacheProps {
     mode: 'explain';
     sql: string;
     connectionId: string;
     database: string;
     onclose: () => void;
   }
-  interface DescribeProps {
+  interface DescribeProps extends CacheProps {
     mode: 'describe';
     tableName: string;
     ddl: string;
@@ -52,7 +66,7 @@
     database: string;
     onclose: () => void;
   }
-  interface SummariseProps {
+  interface SummariseProps extends CacheProps {
     mode: 'summarise';
     sql: string;
     columns: string[];
@@ -82,23 +96,34 @@
 
   const aiChat = useAiChat();
 
+  // The request, its answer and the saved conversation live in the AI modal
+  // cache rather than in this component: switching tabs unmounts the host
+  // editor/viewer, and an answer still in flight must land somewhere the
+  // remounted modal can pick it up. Without a `cacheKey` a private key is used
+  // and dropped when the modal goes away.
+  const ownsKey = untrack(() => !props.cacheKey);
+  const key = untrack(() => props.cacheKey ?? privateAiModalKey());
+  watchOpenTabs();
+
+  const entry = $derived(aiModalCache.get(key));
+
   let prompt = $state('');
-  let result = $state('');
-  let isLoading = $state(false);
-  let error = $state<string | null>(null);
+  const result = $derived(entry?.result ?? '');
+  const isLoading = $derived(entry?.status === 'loading');
+  const error = $derived(entry?.error ?? null);
   let promptEl = $state<HTMLTextAreaElement | undefined>(undefined);
   let hasRun = $state(false);
 
   // Persisted conversation this modal is showing/continuing (null until the first
   // exchange completes and is saved, or an existing thread for this source is resumed).
-  let conversation = $state<AiConversation | null>(null);
-  let messages = $state<AiMessage[]>([]);
-  let resumedExisting = $state(false);
+  const conversationId = $derived(entry?.conversationId ?? null);
+  const messages = $derived<AiMessage[]>(conversationId ? aiChat.getMessages(conversationId) : []);
+  const resumedExisting = $derived(entry?.resumedExisting ?? false);
 
   let followUpText = $state('');
-  let followUpLoading = $state(false);
-  let followUpError = $state<string | null>(null);
-  let pendingQuestion = $state<string | null>(null);
+  const pendingQuestion = $derived(entry?.pendingFollowUp ?? null);
+  const followUpLoading = $derived(pendingQuestion !== null);
+  const followUpError = $derived(entry?.followUpError ?? null);
   let bodyEl = $state<HTMLDivElement | undefined>(undefined);
 
   async function scrollToBottom() {
@@ -119,6 +144,37 @@
   const latestAssistantContent = $derived(
     followUpPairs.length > 0 ? followUpPairs[followUpPairs.length - 1].answer : result,
   );
+
+  function currentSource(): AiModalSource {
+    switch (props.mode) {
+      case 'generate':
+        return { mode: 'generate', connectionId: props.connectionId, database: props.database };
+      case 'explain':
+        return {
+          mode: 'explain',
+          sql: props.sql,
+          connectionId: props.connectionId,
+          database: props.database,
+        };
+      case 'describe':
+        return {
+          mode: 'describe',
+          tableName: props.tableName,
+          ddl: props.ddl,
+          connectionId: props.connectionId,
+          database: props.database,
+        };
+      case 'summarise':
+        return {
+          mode: 'summarise',
+          sql: props.sql,
+          columns: props.columns,
+          rows: props.rows,
+          connectionId: props.connectionId,
+          database: props.database,
+        };
+    }
+  }
 
   function computeContextKey(): string | null {
     if (props.mode === 'describe') {
@@ -147,79 +203,138 @@
     );
   }
 
-  // Set when the modal closes. A request still in flight then finishes in the
-  // background, and its result must not be saved as a chat.
-  let closed = false;
-  onDestroy(() => {
-    closed = true;
-  });
-
-  async function persistFirstExchange(firstUserMessage: string) {
-    if (closed) return;
-    if (props.mode === 'generate' && conversation) return; // regenerate: don't duplicate
-    const { conversation: conv, messages: msgs } = await aiChat.create({
-      mode: props.mode,
-      contextKey: computeContextKey(),
-      title: computeTitle(),
-      connectionId: props.connectionId,
-      database: props.database,
-      firstUserMessage,
-      firstAssistantMessage: result,
-    });
-    conversation = conv;
-    messages = msgs;
+  // Closing the modal drops its cached entry, so a request still in flight
+  // finishes in the background without its result being saved as a chat.
+  // Being unmounted without closing (the host tab was switched away) keeps it.
+  function close() {
+    aiModalCache.clear(key);
+    props.onclose();
   }
 
-  async function initConversation(forceNew = false) {
-    if (!forceNew) {
-      const existing = await aiChat.find(
-        props.mode,
-        computeContextKey(),
-        props.connectionId,
-        props.database,
-      );
-      if (existing) {
-        conversation = existing;
-        messages = await aiChat.ensureMessagesLoaded(existing.id);
-        result = messages[1]?.content ?? '';
-        resumedExisting = true;
-        return;
+  onDestroy(() => {
+    if (ownsKey) aiModalCache.clear(key);
+  });
+
+  /**
+   * Everything a request needs, read up front: a request can outlive this
+   * modal (its tab was switched away), and must not read props afterwards.
+   */
+  function snapshotRequest() {
+    return {
+      source: currentSource(),
+      contextKey: computeContextKey(),
+      title: computeTitle(),
+      config,
+      dialect: dialectInfo ?? defaultDialectInfo,
+    };
+  }
+  type RequestSnapshot = ReturnType<typeof snapshotRequest>;
+
+  /**
+   * Show `answer` and save it as a new conversation, unless the modal has
+   * been closed (or the request superseded) in the meantime.
+   */
+  async function persistFirstExchange(
+    update: AiModalUpdate,
+    req: RequestSnapshot,
+    answer: string,
+    firstUserMessage: string,
+  ) {
+    if (!update({ result: answer })) return;
+    const { conversation } = await aiChat.create({
+      mode: req.source.mode,
+      contextKey: req.contextKey,
+      title: req.title,
+      connectionId: req.source.connectionId,
+      database: req.source.database,
+      firstUserMessage,
+      firstAssistantMessage: answer,
+    });
+    update({ conversationId: conversation.id });
+  }
+
+  function initConversation(forceNew = false) {
+    const req = snapshotRequest();
+    const { source } = req;
+    return aiModalCache.run(key, source, async (update) => {
+      if (!forceNew) {
+        const existing = await aiChat.find(
+          source.mode,
+          req.contextKey,
+          source.connectionId,
+          source.database,
+        );
+        if (existing) {
+          const msgs = await aiChat.ensureMessagesLoaded(existing.id);
+          update({
+            result: msgs[1]?.content ?? '',
+            conversationId: existing.id,
+            resumedExisting: true,
+          });
+          return;
+        }
       }
-    }
-    resumedExisting = false;
-    conversation = null;
-    messages = [];
-    if (props.mode === 'explain') await runExplain();
-    else if (props.mode === 'describe') await runDescribe();
-    else if (props.mode === 'summarise') await runSummarise();
+      if (source.mode === 'explain') {
+        const answer = await explainQuery(
+          req.config,
+          source.sql,
+          source.connectionId,
+          source.database,
+          req.dialect,
+        );
+        await persistFirstExchange(update, req, answer, `Explain this SQL:\n\n${source.sql}`);
+      } else if (source.mode === 'describe') {
+        const answer = await describeTable(
+          req.config,
+          source.tableName,
+          source.ddl,
+          source.connectionId,
+          source.database,
+          req.dialect,
+        );
+        await persistFirstExchange(
+          update,
+          req,
+          answer,
+          `Describe the table "${source.tableName}".`,
+        );
+      } else if (source.mode === 'summarise') {
+        const answer = await summariseResult(req.config, source.sql, source.columns, source.rows);
+        await persistFirstExchange(
+          update,
+          req,
+          answer,
+          `Summarise the results of:\n\n${source.sql}`,
+        );
+      }
+    });
   }
 
   async function sendFollowUp() {
-    if (!followUpText.trim() || !conversation || followUpLoading) return;
-    followUpLoading = true;
-    followUpError = null;
+    if (!followUpText.trim() || !conversationId || followUpLoading) return;
+    const id = conversationId;
     const text = followUpText.trim();
+    const cfg = config;
     followUpText = '';
-    pendingQuestion = text;
-    await scrollToBottom();
-    try {
+    const sending = aiModalCache.followUp(key, text, async () => {
       const systemPrompt = await buildFollowUpSystemPrompt();
-      await aiChat.sendFollowUp(conversation.id, config, systemPrompt, text);
-      messages = aiChat.getMessages(conversation.id);
-    } catch (err) {
-      followUpError = errorMessage(err);
-      followUpText = text;
-    } finally {
-      followUpLoading = false;
-      pendingQuestion = null;
-      await scrollToBottom();
-    }
+      await aiChat.sendFollowUp(id, cfg, systemPrompt, text);
+    });
+    await scrollToBottom();
+    const ok = await sending;
+    if (!ok && !followUpText) followUpText = text;
+    await scrollToBottom();
   }
 
   $effect(() => {
     if (props.mode !== 'generate' && !hasRun) {
       hasRun = true;
-      initConversation();
+      // An answer for this same source already cached under this key (the
+      // host tab was switched away and back) is shown as-is, even if still
+      // loading; anything else starts afresh.
+      untrack(() => {
+        if (!aiModalCache.getFor(key, currentSource())) initConversation();
+      });
     }
   });
 
@@ -230,82 +345,25 @@
   });
 
   async function runGenerate() {
-    if (!prompt.trim() || isLoading) return;
-    isLoading = true;
-    error = null;
-    result = '';
-    try {
-      result = await generateQuery(
-        config,
-        prompt,
-        props.connectionId,
-        props.database,
-        dialectInfo ?? defaultDialectInfo,
+    if (props.mode !== 'generate' || !prompt.trim() || isLoading) return;
+    const req = snapshotRequest();
+    const request = prompt;
+    // Regenerating keeps the existing conversation rather than saving a duplicate.
+    const existingConversationId = conversationId;
+    await aiModalCache.run(key, req.source, async (update) => {
+      const answer = await generateQuery(
+        req.config,
+        request,
+        req.source.connectionId,
+        req.source.database,
+        req.dialect,
       );
-      await persistFirstExchange(prompt);
-    } catch (err) {
-      error = errorMessage(err);
-    } finally {
-      isLoading = false;
-    }
-  }
-
-  async function runExplain() {
-    if (props.mode !== 'explain') return;
-    isLoading = true;
-    error = null;
-    result = '';
-    try {
-      result = await explainQuery(
-        config,
-        props.sql,
-        props.connectionId,
-        props.database,
-        dialectInfo ?? defaultDialectInfo,
-      );
-      await persistFirstExchange(`Explain this SQL:\n\n${props.sql}`);
-    } catch (err) {
-      error = errorMessage(err);
-    } finally {
-      isLoading = false;
-    }
-  }
-
-  async function runSummarise() {
-    if (props.mode !== 'summarise') return;
-    isLoading = true;
-    error = null;
-    result = '';
-    try {
-      result = await summariseResult(config, props.sql, props.columns, props.rows);
-      await persistFirstExchange(`Summarise the results of:\n\n${props.sql}`);
-    } catch (err) {
-      error = errorMessage(err);
-    } finally {
-      isLoading = false;
-    }
-  }
-
-  async function runDescribe() {
-    if (props.mode !== 'describe') return;
-    isLoading = true;
-    error = null;
-    result = '';
-    try {
-      result = await describeTable(
-        config,
-        props.tableName,
-        props.ddl,
-        props.connectionId,
-        props.database,
-        dialectInfo ?? defaultDialectInfo,
-      );
-      await persistFirstExchange(`Describe the table "${props.tableName}".`);
-    } catch (err) {
-      error = errorMessage(err);
-    } finally {
-      isLoading = false;
-    }
+      if (existingConversationId) {
+        update({ result: answer, conversationId: existingConversationId });
+      } else {
+        await persistFirstExchange(update, req, answer, request);
+      }
+    });
   }
 </script>
 
@@ -318,7 +376,7 @@
       : props.mode === 'describe'
         ? 'Describe table'
         : 'Summarise results'}
-  onbackdropclick={props.onclose}
+  onbackdropclick={close}
 >
   <div class="ai-modal">
     <header class="ai-modal-header">
@@ -331,7 +389,7 @@
               ? 'Describe Table'
               : 'Summarise Results'}
       </h2>
-      <button class="ai-modal-close" onclick={props.onclose} aria-label="Close">
+      <button class="ai-modal-close" onclick={close} aria-label="Close">
         <CloseIcon width={12} height={12} strokeWidth={2.5} />
       </button>
     </header>
@@ -355,7 +413,7 @@
               e.preventDefault();
               runGenerate();
             }
-            if (e.key === 'Escape') props.onclose();
+            if (e.key === 'Escape') close();
           }}
         ></textarea>
       {:else if props.mode === 'explain'}
@@ -426,7 +484,7 @@
           <div class="ai-error">{followUpError}</div>
         {/if}
 
-        {#if conversation}
+        {#if conversationId}
           <div class="ai-followup-input">
             <textarea
               class="ai-followup-textarea"
@@ -458,7 +516,7 @@
     </div>
 
     <footer class="ai-modal-footer">
-      <button class="ai-btn" onclick={props.onclose}>
+      <button class="ai-btn" onclick={close}>
         {props.mode === 'generate' ? 'Cancel' : 'Close'}
       </button>
       {#if props.mode === 'generate'}

@@ -101,15 +101,19 @@
       {splitId}
     />
   {:else if panel.content.kind === 'ddl_viewer'}
-    <DdlViewer
-      connectionId={panel.content.connectionId}
-      database={panel.content.database}
-      objectName={panel.content.objectName}
-      objectType={panel.content.objectType}
-      instanceDb={panel.content.instanceDb}
-      {itemId}
-      {splitId}
-    />
+    <!-- Keyed by tab so switching between DDL tabs remounts the viewer: it loads its
+         DDL on mount and keeps per-tab state such as a cached AI describe answer. -->
+    {#key itemId}
+      <DdlViewer
+        connectionId={panel.content.connectionId}
+        database={panel.content.database}
+        objectName={panel.content.objectName}
+        objectType={panel.content.objectType}
+        instanceDb={panel.content.instanceDb}
+        {itemId}
+        {splitId}
+      />
+    {/key}
   {:else if panel.content.kind === 'erd'}
     <ErdCanvas
       connectionId={panel.content.connectionId}

@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
   import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { EditorView } from '@codemirror/view';
   import { EditorState, type Extension } from '@codemirror/state';
   import { sql as sqlLang } from '@codemirror/lang-sql';
@@ -18,6 +18,7 @@
   import { useSettings } from '$lib/stores/settings.svelte';
   import { effectiveAiContextLevel } from '$lib/ai/contextLevel';
   import AiModal from '$lib/components/ai/AiModal.svelte';
+  import { aiModalCache, aiModalCacheKey, itemTabId } from '$lib/stores/aiModalCache.svelte';
 
   interface Props {
     connectionId: string;
@@ -42,7 +43,14 @@
   const tabDrag = useTabDrag();
   const settingsStore = useSettings();
 
-  let showAiDescribeModal = $state(false);
+  // A describe modal still open when this tab was switched away is reopened
+  // with its cached (or still loading) answer.
+  const describeCacheKey = untrack(() =>
+    itemId ? aiModalCacheKey(itemTabId(itemId), 'describe') : undefined,
+  );
+  let showAiDescribeModal = $state(
+    untrack(() => !!describeCacheKey && aiModalCache.has(describeCacheKey)),
+  );
   let labelDragActive = $state(false);
   let labelDragStartX = 0;
   let labelDragStartY = 0;
@@ -227,13 +235,14 @@
     </button>
   </div>
 
-  {#if showAiDescribeModal}
+  {#if showAiDescribeModal && !isLoading && !loadError}
     <AiModal
       mode="describe"
       tableName={objectName}
       ddl={ddlText}
       {connectionId}
       {database}
+      cacheKey={describeCacheKey}
       onclose={() => {
         showAiDescribeModal = false;
       }}

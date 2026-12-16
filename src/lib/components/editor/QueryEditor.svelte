@@ -80,6 +80,7 @@
   import QueryBuilderModal from '$lib/components/editor/QueryBuilderModal.svelte';
   import { portal } from '$lib/actions/portal';
   import { queryEditorCache } from '$lib/stores/queryEditorState';
+  import { aiModalCache, aiModalCacheKey, queryTabId } from '$lib/stores/aiModalCache.svelte';
   import { useShortcuts } from '$lib/stores/shortcuts.svelte';
   import * as savedQueriesApi from '$lib/tauri/saved_queries';
   import { savedQueriesInvalidator } from '$lib/stores/savedQueriesInvalidator.svelte';
@@ -270,9 +271,17 @@
   let descriptionOpen = $state<boolean>(
     untrack(() => !!(cached?.description ?? initialDescription)),
   );
+  // An explain modal still open when this tab was switched away is reopened with
+  // its cached (or still loading) answer.
+  const explainCacheKey = untrack(() =>
+    editorId ? aiModalCacheKey(queryTabId(editorId), 'explain') : undefined,
+  );
+  const cachedExplain = untrack(() =>
+    explainCacheKey ? aiModalCache.get(explainCacheKey)?.source : undefined,
+  );
   let aiModal = $state<
     { mode: 'generate'; insertLine: number } | { mode: 'explain'; sql: string } | null
-  >(null);
+  >(cachedExplain?.mode === 'explain' ? { mode: 'explain', sql: cachedExplain.sql } : null);
   let editorContextMenu = $state<{
     x: number;
     y: number;
@@ -2764,6 +2773,7 @@
       {sql}
       {connectionId}
       database={selectedDatabase}
+      cacheKey={explainCacheKey}
       onclose={() => {
         aiModal = null;
       }}

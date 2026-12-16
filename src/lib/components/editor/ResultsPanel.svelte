@@ -33,6 +33,7 @@
   import { portal } from '$lib/actions/portal';
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
   import AiModal from '$lib/components/ai/AiModal.svelte';
+  import { aiModalCache, aiModalCacheKey, queryTabId } from '$lib/stores/aiModalCache.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
   import { effectiveAiContextLevel } from '$lib/ai/contextLevel';
   import { useCellSelection } from '$lib/stores/cellSelection.svelte';
@@ -190,8 +191,14 @@
   let columnOrder = $state<string[]>([]);
   let columnOrderOverride = $state<string[] | undefined>(undefined);
 
-  // AI summarise
-  let showAiSummarise = $state(false);
+  // AI summarise. A summary still open when the tab was switched away is
+  // reopened with its cached (or still loading) answer.
+  const summariseCacheKey = untrack(() =>
+    editorId ? aiModalCacheKey(queryTabId(editorId), 'summarise') : undefined,
+  );
+  let showAiSummarise = $state(
+    untrack(() => !!summariseCacheKey && aiModalCache.has(summariseCacheKey)),
+  );
 
   // Search
   let showLocalSearch = $state(false);
@@ -1117,6 +1124,7 @@
     rows={result.rows}
     connectionId={connectionId ?? ''}
     database={database ?? ''}
+    cacheKey={summariseCacheKey}
     onclose={() => {
       showAiSummarise = false;
     }}
