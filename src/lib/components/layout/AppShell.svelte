@@ -570,7 +570,8 @@
     if (action === 'NEW_QUERY_EDITOR') {
       const focused = panelStore.focusedPanel.content;
       const connectionId = 'connectionId' in focused ? focused.connectionId : null;
-      if (connectionId) panelStore.openInFocused({ kind: 'query_editor', connectionId });
+      const database = 'database' in focused ? focused.database : undefined;
+      if (connectionId) panelStore.openInFocused({ kind: 'query_editor', connectionId, database });
     }
     if (action === 'GLOBAL_SEARCH') openGlobalSearch();
     if (action === 'CONNECT_TO_CONNECTION') openConnectionSwitcher();

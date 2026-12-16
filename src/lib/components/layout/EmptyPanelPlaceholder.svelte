@@ -285,7 +285,10 @@
                 <span class="start-connection-dot" aria-hidden="true"></span>
                 <span class="start-chip-label">{profile.name}</span>
                 <span class="start-connection-type">{profile.dbType}</span>
-                <PlusIcon width={11} height={11} strokeWidth={2} />
+                <span class="start-chip-action">
+                  <PlusIcon width={11} height={11} strokeWidth={2} />
+                  New query
+                </span>
               </li>
             {/each}
           </ul>
@@ -768,6 +771,19 @@
   .start-chip-icon :global(svg) {
     width: 100%;
     height: 100%;
+  }
+
+  .start-chip-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+  }
+
+  .start-chip--connection:hover .start-chip-action {
+    color: var(--chip-color);
   }
 
   .start-chip-label {

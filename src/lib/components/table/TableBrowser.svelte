@@ -124,6 +124,7 @@
   import TableColumnsIcon from '$lib/components/icons/TableColumnsIcon.svelte';
   import EyeOffIcon from '$lib/components/icons/EyeOffIcon.svelte';
   import PlusIcon from '$lib/components/icons/PlusIcon.svelte';
+  import CodeBracketsIcon from '$lib/components/icons/CodeBracketsIcon.svelte';
   import SpinnerIcon from '$lib/components/icons/SpinnerIcon.svelte';
   import DotsIcon from '$lib/components/icons/DotsIcon.svelte';
   import SearchIcon from '$lib/components/icons/SearchIcon.svelte';
@@ -136,7 +137,9 @@
   import { useSettings } from '$lib/stores/settings.svelte';
   import { loadColPrefs, saveColPrefs } from '$lib/utils/table-prefs';
   import { useTabDrag } from '$lib/stores/tabDragState.svelte';
-  import { isMac } from '$lib/stores/shortcuts.svelte';
+  import { isMac, useShortcuts } from '$lib/stores/shortcuts.svelte';
+  import { formatShortcut } from '$lib/components/palette/palette-commands';
+  import { buildStarterQuery } from '$lib/utils/starterQuery';
   import { portal } from '$lib/actions/portal';
 
   interface Props {
@@ -1555,6 +1558,43 @@
     load(true);
   }
 
+  // ── New query ─────────────────────────────────────────────────────────────
+  // Opens a query editor on this table's connection and database, starting
+  // from the rows the view currently shows (filters, search and sort).
+
+  const shortcuts = useShortcuts();
+
+  const newQueryShortcutHint = $derived(
+    formatShortcut(shortcuts.getShortcut('NEW_QUERY_EDITOR'), isMac),
+  );
+
+  const newQueryTitle = $derived.by(() => {
+    const viewNarrowed =
+      filterStateIsActive(filterEditorState) || localSearchTerm.trim() !== '' || !!sortColumn;
+    const base = viewNarrowed
+      ? `New query on ${table}, starting from the current filters and sort`
+      : `New query on ${table}`;
+    return newQueryShortcutHint ? `${base} (${newQueryShortcutHint} for a blank query)` : base;
+  });
+
+  function openNewQuery(): void {
+    const conditions = [buildWhereClause(filterEditorState, quoteIdentifier)];
+    const searchTrimmed = localSearchTerm.trim();
+    if (searchTrimmed) conditions.push(buildSearchWhere(searchTrimmed));
+    panelStore.openCopyInFocused({
+      kind: 'query_editor',
+      connectionId,
+      database,
+      initialSql: buildStarterQuery({
+        database,
+        table,
+        dialect: dialect ?? defaultDialectInfo,
+        conditions,
+        orderBy: sortColumn ? { column: sortColumn, direction: sortDirection } : null,
+      }),
+    });
+  }
+
   // ── Table browser ref (for focus detection) ────────────────────────────────
 
   let tableBrowserEl = $state<HTMLElement | null>(null);
@@ -1899,6 +1939,16 @@
       {/if}
 
       <UndoLastOperationButton bind:this={undoButton} {connectionId} {database} {table} />
+
+      <button
+        class="toolbar-btn"
+        onclick={openNewQuery}
+        title={newQueryTitle}
+        aria-label={`New query on ${table}`}
+      >
+        <CodeBracketsIcon size={14} />
+        <span>New Query</span>
+      </button>
 
       <!-- Insert row button -->
       {#if result !== null && !connectionReadOnly}

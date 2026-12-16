@@ -48,6 +48,7 @@
   import CtxSubmenuItem from '$lib/components/ui/CtxSubmenuItem.svelte';
   import type { ConnectionProfile, ConnectionGroup, TableInfo } from '$lib/types';
   import { qi, tableRef as dialectTableRef } from '$lib/utils/dialect';
+  import { buildStarterQuery } from '$lib/utils/starterQuery';
   import {
     groupsByParent,
     isDescendantGroup,
@@ -1187,6 +1188,20 @@
     if (!tableCtx) return;
     navigator.clipboard.writeText(tableCtx.table.name);
     tableCtx = null;
+  }
+
+  function ctxNewQueryOnTable() {
+    if (!tableCtx) return;
+    const { connectionId, database, table } = tableCtx;
+    const profile = connectionStore.getById(connectionId);
+    tableCtx = null;
+    if (!profile) return;
+    panelStore.openCopyInFocused({
+      kind: 'query_editor',
+      connectionId,
+      database,
+      initialSql: buildStarterQuery({ database, table: table.name, dialect: profile.dialectInfo }),
+    });
   }
 
   function ctxGenerateSqlSelectAll() {
@@ -2508,6 +2523,7 @@
   <ContextMenu x={tableCtx.x} y={tableCtx.y} open={true} onclose={closeAllCtx}>
     <CtxItem onclick={ctxOpenTable}>Open Table</CtxItem>
     <CtxItem onclick={ctxOpenTableCopy}>Open Copy</CtxItem>
+    <CtxItem onclick={ctxNewQueryOnTable}>New Query Editor</CtxItem>
     <CtxItem onclick={ctxViewDdl}>View DDL</CtxItem>
     <CtxItem onclick={ctxCopyName}>Copy Name</CtxItem>
     <CtxSep />
