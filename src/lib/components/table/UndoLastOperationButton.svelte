@@ -18,9 +18,11 @@
     connectionId: string;
     database: string;
     table: string;
+    /** Sized for a results-grid toolbar instead of the table view's. */
+    compact?: boolean;
   }
 
-  let { connectionId, database, table }: Props = $props();
+  let { connectionId, database, table, compact = false }: Props = $props();
 
   const lastOperation = useLastOperation();
   const connections = useConnections();
@@ -123,6 +125,7 @@
   <button
     class="undo-btn"
     class:undo-btn--unavailable={!!disabledReason}
+    class:undo-btn--compact={compact}
     onclick={open}
     disabled={running}
     aria-disabled={!!disabledReason}
@@ -166,6 +169,12 @@
     transition:
       background var(--transition-fast),
       color var(--transition-fast);
+  }
+
+  .undo-btn--compact {
+    height: auto;
+    padding: var(--spacing-1) var(--spacing-2);
+    border-radius: var(--radius-sm);
   }
 
   .undo-btn:hover:not(:disabled):not(.undo-btn--unavailable) {

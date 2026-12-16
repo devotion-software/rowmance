@@ -5,6 +5,7 @@ import {
   prepareUndoRows,
   missingKeyCount,
   fillGeneratedKeys,
+  markNullGeneratedKeys,
   normalizeKeyValue,
   describeOperation,
   buildUndoSql,
@@ -432,5 +433,23 @@ describe('invertRows', () => {
       "INSERT INTO [shop].[orders] ([id], [status]) VALUES (41, 'n');",
       'SET IDENTITY_INSERT [shop].[orders] OFF;',
     ]);
+  });
+});
+
+describe('markNullGeneratedKeys', () => {
+  it('leaves an explicit NULL generated key for the lookup to fill', () => {
+    const rows = [inserted({ id: null, status: 'n' }), inserted({ id: 7, status: 'm' })];
+    const marked = markNullGeneratedKeys(rows, 'id');
+    expect(marked[0].pkValues).toEqual({ id: undefined });
+    expect(marked[0].columnChanges.map((c) => c.column)).toEqual(['status']);
+    expect(marked[1]).toBe(rows[1]);
+    const prepared = prepareUndoRows(marked, ['id'], columns);
+    expect(prepared.blockedReason).toBe(MISSING_KEY_REASON);
+    expect(missingKeyCount(prepared.rows)).toBe(1);
+  });
+
+  it('leaves updates and deletes alone', () => {
+    const rows = [updated(1, [['id', 1, null]]), deleted(2, 'x', null)];
+    expect(markNullGeneratedKeys(rows, 'id')).toEqual(rows);
   });
 });

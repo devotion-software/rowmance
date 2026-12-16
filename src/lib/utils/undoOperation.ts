@@ -7,7 +7,7 @@ import type { DialectInfo } from '$lib/types';
 import type { RevertRowChange } from '$lib/stores/revert.svelte';
 import { buildRevertStatements, type RevertSqlStatements } from '$lib/utils/revertSql';
 
-interface UndoColumnInfo {
+export interface UndoColumnInfo {
   name: string;
   dataType?: string;
   nullable?: boolean;
@@ -15,7 +15,7 @@ interface UndoColumnInfo {
   isAutoIncrement?: boolean;
 }
 
-interface UniqueIndexLike {
+export interface UniqueIndexLike {
   columns: string[];
   unique: boolean;
 }
@@ -80,6 +80,26 @@ export function generatedKeyColumn(columns: UndoColumnInfo[], keyColumns: string
   if (keyColumns.length !== 1) return null;
   const col = columns.find((c) => c.name === keyColumns[0]);
   return col?.isAutoIncrement ? col.name : null;
+}
+
+/**
+ * Inserted rows that gave the generated key column an explicit NULL: the
+ * database generated their key, so it's left for {@link fillGeneratedKeys}.
+ */
+export function markNullGeneratedKeys(
+  rows: RevertRowChange[],
+  keyColumn: string,
+): RevertRowChange[] {
+  return rows.map((r) => {
+    if (r.operation !== 'insert') return r;
+    const change = r.columnChanges.find((c) => c.column === keyColumn);
+    if (!change || change.newValue !== null) return r;
+    return {
+      ...r,
+      pkValues: { ...r.pkValues, [keyColumn]: undefined },
+      columnChanges: r.columnChanges.filter((c) => c !== change),
+    };
+  });
 }
 
 const NO_KEY_REASON =

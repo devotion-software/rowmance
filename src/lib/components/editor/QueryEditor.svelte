@@ -69,6 +69,7 @@
     splitStatements,
     statementAtCursor,
     isMutatingStatement,
+    isReadOnlySelect,
     stripLineComments,
     isDeleteWithoutWhere,
   } from '$lib/utils/sql';
@@ -1706,57 +1707,7 @@
   async function runQuery(): Promise<void> {
     const query = sqlText.trim();
     if (!query || isRunning) return;
-    const statements = splitStatements(query);
-    if (!(await confirmDestructiveIfNeeded(statements))) return;
-
-    isRunning = true;
-    executedStatements = statements;
-    executedSql = query;
-    try {
-      results = await executeUserSql(stripLineComments(query));
-      if (connections.isTransactionActive(connectionId))
-        connections.addTxQuery(connectionId, query);
-      recording.add(query, connectionId, selectedDatabase || null);
-      if (
-        revertStore.isRevertingConnection(connectionId) &&
-        splitStatements(query).some(isMutatingStatement)
-      ) {
-        revertStore.add({
-          id: crypto.randomUUID(),
-          source: 'query',
-          connectionId,
-          database: selectedDatabase || '',
-          table: '',
-          sql: query,
-          revertSql: '',
-          rows: [],
-          executedAt: new Date(),
-          reverted: false,
-        });
-      }
-      onExecute?.(query);
-      if (editorId) liveView.updateQuerySource(editorId, query);
-      await fetchVariableValues();
-      if (settingsStore.settings.saveOnRun && currentSavedQueryId && savedSql !== sqlText) {
-        await saveQuery();
-      }
-    } catch (err) {
-      if (err instanceof RunCancelled) return;
-      results = [
-        {
-          queryId: '',
-          columns: [],
-          rows: [],
-          totalRows: null,
-          durationUs: 0,
-          affectedRows: null,
-          error: errorMessage(err),
-        },
-      ];
-    } finally {
-      // A stopped run finishing late must not end a newer run's "running" state.
-      if (!activeRunId) isRunning = false;
-    }
+    await runStatements(query, splitStatements(query));
   }
 
   async function runSelection(): Promise<void> {
@@ -1766,7 +1717,31 @@
     const selected = from === to ? sqlText : state.sliceDoc(from, to);
     const query = selected.trim();
     if (!query) return;
-    const statements = splitStatements(query);
+    await runStatements(query, splitStatements(query));
+  }
+
+  async function runUnderCursor(): Promise<void> {
+    if (!editorView || isRunning) return;
+    const pos = editorView.state.selection.main.head;
+    const stmt = statementAtCursor(sqlText, pos);
+    if (!stmt.trim()) return;
+    await runStatements(stmt, [stmt]);
+  }
+
+  function errorResult(error: string): QueryResult {
+    return {
+      queryId: '',
+      columns: [],
+      rows: [],
+      totalRows: null,
+      durationUs: 0,
+      affectedRows: null,
+      error,
+    };
+  }
+
+  /** Runs `query` (made of `statements`) as a user run: confirmed, logged and recorded. */
+  async function runStatements(query: string, statements: string[]): Promise<void> {
     if (!(await confirmDestructiveIfNeeded(statements))) return;
 
     isRunning = true;
@@ -1777,10 +1752,7 @@
       if (connections.isTransactionActive(connectionId))
         connections.addTxQuery(connectionId, query);
       recording.add(query, connectionId, selectedDatabase || null);
-      if (
-        revertStore.isRevertingConnection(connectionId) &&
-        splitStatements(query).some(isMutatingStatement)
-      ) {
+      if (revertStore.isRevertingConnection(connectionId) && statements.some(isMutatingStatement)) {
         revertStore.add({
           id: crypto.randomUUID(),
           source: 'query',
@@ -1802,72 +1774,32 @@
       }
     } catch (err) {
       if (err instanceof RunCancelled) return;
-      results = [
-        {
-          queryId: '',
-          columns: [],
-          rows: [],
-          totalRows: null,
-          durationUs: 0,
-          affectedRows: null,
-          error: errorMessage(err),
-        },
-      ];
+      results = [errorResult(errorMessage(err))];
     } finally {
       // A stopped run finishing late must not end a newer run's "running" state.
       if (!activeRunId) isRunning = false;
     }
   }
 
-  async function runUnderCursor(): Promise<void> {
-    if (!editorView || isRunning) return;
-    const pos = editorView.state.selection.main.head;
-    const stmt = statementAtCursor(sqlText, pos);
-    if (!stmt.trim()) return;
-    if (!(await confirmDestructiveIfNeeded([stmt]))) return;
-
+  /**
+   * Runs the SQL behind the current results again, e.g. after an undo changed
+   * their rows. A single read-only SELECT just refreshes the results; anything
+   * else goes through a full run (the results panel confirms that first).
+   */
+  async function rerunExecuted(): Promise<void> {
+    const query = executedSql.trim();
+    if (!query || isRunning) return;
+    if (executedStatements.length !== 1 || !isReadOnlySelect(query)) {
+      await runStatements(query, executedStatements);
+      return;
+    }
     isRunning = true;
-    executedStatements = [stmt];
-    executedSql = stmt;
     try {
-      results = await executeUserSql(stripLineComments(stmt));
-      if (connections.isTransactionActive(connectionId)) connections.addTxQuery(connectionId, stmt);
-      recording.add(stmt, connectionId, selectedDatabase || null);
-      if (revertStore.isRevertingConnection(connectionId) && isMutatingStatement(stmt)) {
-        revertStore.add({
-          id: crypto.randomUUID(),
-          source: 'query',
-          connectionId,
-          database: selectedDatabase || '',
-          table: '',
-          sql: stmt,
-          revertSql: '',
-          rows: [],
-          executedAt: new Date(),
-          reverted: false,
-        });
-      }
-      onExecute?.(stmt);
-      if (editorId) liveView.updateQuerySource(editorId, stmt);
-      await fetchVariableValues();
-      if (settingsStore.settings.saveOnRun && currentSavedQueryId && savedSql !== sqlText) {
-        await saveQuery();
-      }
+      results = await executeUserSql(stripLineComments(query));
     } catch (err) {
       if (err instanceof RunCancelled) return;
-      results = [
-        {
-          queryId: '',
-          columns: [],
-          rows: [],
-          totalRows: null,
-          durationUs: 0,
-          affectedRows: null,
-          error: errorMessage(err),
-        },
-      ];
+      results = [errorResult(errorMessage(err))];
     } finally {
-      // A stopped run finishing late must not end a newer run's "running" state.
       if (!activeRunId) isRunning = false;
     }
   }
@@ -2593,6 +2525,7 @@
       {isRunning}
       {variableValues}
       initialActiveTab={activeResultTab}
+      onRerun={rerunExecuted}
       onActiveTabChange={(tab) => {
         activeResultTab = tab;
         scrollEditorToStatement(tab);

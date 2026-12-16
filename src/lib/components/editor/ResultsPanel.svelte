@@ -7,7 +7,7 @@
     type PageInfo,
     type QuickViewData,
   } from '$lib/components/table/DataTable.svelte';
-  import { listForeignKeys } from '$lib/tauri/schema';
+  import { listForeignKeys, listColumns, listIndexes } from '$lib/tauri/schema';
   import { useVirtualRelations } from '$lib/stores/virtualRelations.svelte';
   import { resultColumnSources } from '$lib/utils/resultColumnSources';
   import { relationTargets, type RelationTarget } from '$lib/utils/relationTargets';
@@ -29,7 +29,20 @@
   import type { RowChange, RowDelete } from '$lib/tauri/query';
   import { saveTableChanges } from '$lib/tauri/query';
   import { useLastOperation } from '$lib/stores/lastOperation.svelte';
-  import { qi as dialectQi, formatSqlValue as dialectFmtVal } from '$lib/utils/dialect';
+  import type { RevertRowChange } from '$lib/stores/revert.svelte';
+  import { beginUndoCapture, type UndoCapture } from '$lib/utils/undoCapture';
+  import {
+    isSingleTableResult,
+    resultUndoColumns,
+    partialColumnsReason,
+  } from '$lib/utils/resultsUndo';
+  import { isReadOnlySelect } from '$lib/utils/sql';
+  import UndoLastOperationButton from '$lib/components/table/UndoLastOperationButton.svelte';
+  import {
+    qi as dialectQi,
+    formatSqlValue as dialectFmtVal,
+    defaultDialectInfo,
+  } from '$lib/utils/dialect';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
   import { portal } from '$lib/actions/portal';
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
@@ -61,6 +74,8 @@
     initialActiveTab?: number;
     onActiveTabChange?: (_tab: number) => void;
     variableValues?: Record<string, string | null>;
+    /** Runs the query that produced these results again (e.g. after an undo changed its rows). */
+    onRerun?: () => void;
   }
 
   let {
@@ -76,6 +91,7 @@
     initialActiveTab = 0,
     onActiveTabChange,
     variableValues = {},
+    onRerun,
   }: Props = $props();
 
   const canLive = $derived(!!editorId && !!executedSql?.trim());
@@ -421,6 +437,8 @@
       columnOrderOverride = undefined;
       showLocalSearch = false;
       localSearchTerm = '';
+      staleAfterUndo = null;
+      confirmRerun = false;
       tableKey++;
     });
   });
@@ -494,6 +512,109 @@
     return lines.join('\n');
   }
 
+  /** Every column's value in a result row, by column name. */
+  function rowValues(row: CellValue[]): Record<string, unknown> {
+    return Object.fromEntries(result!.columns.map((col, i) => [col.name, row[i] ?? null]));
+  }
+
+  // ── Undo last operation ───────────────────────────────────────────────────
+
+  const lastOperation = useLastOperation();
+  let undoButton = $state<ReturnType<typeof UndoLastOperationButton> | null>(null);
+
+  /** The table saves here can be undone on: the results are plain rows of that one table. */
+  let undoTable = $derived.by(() => {
+    const stmt = statements[activeTab];
+    if (!connectionId || !detectedTable || !detectedDatabase || !stmt || !hasData) return null;
+    const names = result!.columns.map((c) => c.name);
+    return isSingleTableResult(stmt, names, detectedDatabase, detectedTable) ? detectedTable : null;
+  });
+
+  /**
+   * Starts capturing an undo for a save to `tbl`, or null when the save can't be
+   * undone (the results aren't plain rows of one table, or its schema can't be read).
+   */
+  async function beginResultsUndo(
+    rows: RevertRowChange[],
+    db: string,
+    tbl: string,
+  ): Promise<UndoCapture | null> {
+    if (!connectionId || !result || rows.length === 0 || undoTable !== tbl) return null;
+    const names = result.columns.map((c) => c.name);
+    try {
+      const tableColumns = await listColumns(connectionId, db, tbl, instanceDb);
+      const columns = resultUndoColumns(names, tableColumns);
+      if (!columns) return null;
+      const indexes = columns.some((c) => c.isPrimaryKey)
+        ? []
+        : await listIndexes(connectionId, db, tbl, instanceDb).catch(() => []);
+      return await beginUndoCapture(
+        {
+          connectionId,
+          database: db,
+          table: tbl,
+          instanceDb,
+          dialect: connections.getById(connectionId)?.dialectInfo ?? defaultDialectInfo,
+          columns,
+          indexes,
+          blockedReason: partialColumnsReason(rows, names, tableColumns, tbl),
+        },
+        rows,
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  // Only a single read-only SELECT is re-run unprompted; anything else could change data again.
+  let canRerunQuietly = $derived(
+    statements.length === 1 && results.length === 1 && isReadOnlySelect(statements[0]),
+  );
+
+  /** Set when an undo changed this table's rows and the results couldn't be refreshed. */
+  let staleAfterUndo = $state<string | null>(null);
+  let confirmRerun = $state(false);
+
+  let seenUndoSeq = untrack(() => lastOperation.lastUndone?.seq ?? 0);
+  $effect(() => {
+    const undone = lastOperation.lastUndone;
+    if (!undone || undone.seq === seenUndoSeq) return;
+    seenUndoSeq = undone.seq;
+    untrack(() => {
+      if (
+        isRunning ||
+        undone.connectionId !== connectionId ||
+        undone.database !== detectedDatabase ||
+        undone.table !== detectedTable
+      ) {
+        return;
+      }
+      // Re-running would drop edits that haven't been saved yet.
+      if (onRerun && canRerunQuietly && pendingCount === 0) onRerun();
+      else staleAfterUndo = undone.table;
+    });
+  });
+
+  let panelEl = $state<HTMLDivElement | null>(null);
+
+  // Only while focus is in this grid, so Cmd+Z etc. in the SQL editor are untouched.
+  $effect(() => {
+    function onShortcut(e: Event): void {
+      const { action } = (e as CustomEvent<{ action: string }>).detail ?? {};
+      if (action !== 'TABLE_UNDO_LAST_OPERATION') return;
+      if (!panelEl?.contains(document.activeElement)) return;
+      undoButton?.open();
+    }
+    window.addEventListener('shortcut-action', onShortcut);
+    return () => window.removeEventListener('shortcut-action', onShortcut);
+  });
+
+  function rerun(): void {
+    if (!onRerun) return;
+    if (canRerunQuietly) onRerun();
+    else confirmRerun = true;
+  }
+
   async function saveChanges(): Promise<void> {
     if (!result || !detectedTable || !detectedDatabase || !connectionId) return;
     isSaving = true;
@@ -503,6 +624,13 @@
       const hasPk = pkColumns.length > 0;
       const rowChanges: RowChange[] = [];
       const insertValues: Record<string, unknown>[] = [];
+      // The saved rows as Undo needs them (keyed by every column; undoCapture re-keys them).
+      const undoRows: RevertRowChange[] = [];
+      const columnChanges = (colMap: Map<string, CellValue>, origRow: CellValue[]) =>
+        [...colMap].map(([column, newValue]) => {
+          const idx = result!.columns.findIndex((c) => c.name === column);
+          return { column, previousValue: idx >= 0 ? (origRow[idx] ?? null) : null, newValue };
+        });
 
       for (const [rowKey, colMap] of pendingChanges) {
         if (rowKey.startsWith('__new__')) {
@@ -512,7 +640,18 @@
             if (col.isAutoIncrement) continue;
             if (col.nullable && col.defaultValue == null) vals[col.name] = null;
           }
-          if (Object.keys(vals).length > 0) insertValues.push(vals);
+          if (Object.keys(vals).length > 0) {
+            insertValues.push(vals);
+            undoRows.push({
+              operation: 'insert',
+              pkValues: {},
+              columnChanges: Object.entries(vals).map(([column, newValue]) => ({
+                column,
+                previousValue: undefined,
+                newValue,
+              })),
+            });
+          }
           continue;
         }
         if (pendingDeletedRows.has(rowKey)) continue;
@@ -534,6 +673,11 @@
           changes[col] = val;
         }
         rowChanges.push({ primaryKeys, changes });
+        undoRows.push({
+          operation: 'update',
+          pkValues: rowValues(origRow),
+          columnChanges: columnChanges(colMap, origRow),
+        });
       }
 
       const deleteChanges: RowDelete[] = [];
@@ -551,6 +695,15 @@
           });
         }
         deleteChanges.push({ primaryKeys });
+        undoRows.push({
+          operation: 'delete',
+          pkValues: rowValues(origRow),
+          columnChanges: result.columns.map((col, i) => ({
+            column: col.name,
+            previousValue: origRow[i] ?? null,
+            newValue: undefined,
+          })),
+        });
       }
 
       if (connections.getById(connectionId)?.safeMode) {
@@ -569,6 +722,7 @@
         }
       }
 
+      const undoCapture = await beginResultsUndo(undoRows, detectedDatabase, detectedTable);
       await saveTableChanges(
         connectionId,
         detectedDatabase,
@@ -576,9 +730,12 @@
         rowChanges,
         insertValues,
         deleteChanges,
+        instanceDb,
       );
-      // A remembered table-view operation on these rows would now undo over this save.
-      useLastOperation().clearFor(connectionId, detectedDatabase, detectedTable);
+      const undoOp = await undoCapture?.finish(connections.getConnectedAt(connectionId)?.getTime());
+      if (undoOp) lastOperation.record(undoOp);
+      // A remembered operation on these rows would now undo over this save.
+      else lastOperation.clearFor(connectionId, detectedDatabase, detectedTable);
       pendingChanges = new Map();
       pendingDeletedRows = new Map();
       addRowTrigger = 0;
@@ -735,7 +892,7 @@
   }
 </script>
 
-<div class="results-panel">
+<div class="results-panel" bind:this={panelEl}>
   {#if isRunning}
     <div class="placeholder">
       <Loader />
@@ -883,6 +1040,15 @@
             {/if}
           </div>
         {/if}
+        {#if undoTable && connectionId && detectedDatabase}
+          <UndoLastOperationButton
+            bind:this={undoButton}
+            {connectionId}
+            database={detectedDatabase}
+            table={undoTable}
+            compact
+          />
+        {/if}
         {#if pendingCount > 0}
           <span class="pending-label">{pendingCount} pending</span>
           {#if canSave}
@@ -895,6 +1061,24 @@
           </button>
         {/if}
       </div>
+
+      {#if staleAfterUndo}
+        <div class="stale-bar" role="status">
+          <span class="stale-text">
+            An undo changed rows in {staleAfterUndo}, so these results may be out of date.
+          </span>
+          {#if onRerun}
+            <button class="toolbar-btn" onclick={rerun}>Re-run query</button>
+          {/if}
+          <button
+            class="local-search-close"
+            onclick={() => (staleAfterUndo = null)}
+            aria-label="Dismiss"
+          >
+            ✕
+          </button>
+        </div>
+      {/if}
 
       {#if showLocalSearch}
         <div class="local-search-bar">
@@ -1149,6 +1333,21 @@
       pendingSafeModeConfirm?.resolve(false);
       pendingSafeModeConfirm = null;
     }}
+  />
+{/if}
+
+{#if confirmRerun}
+  <ConfirmDialog
+    title="Re-run query"
+    message="These results came from SQL that isn't a single read-only SELECT, so running it again may change data again. This will run:"
+    confirmText="Re-run"
+    danger={true}
+    code={executedSql ?? statements.join(';\n')}
+    onconfirm={() => {
+      confirmRerun = false;
+      onRerun?.();
+    }}
+    oncancel={() => (confirmRerun = false)}
   />
 {/if}
 
@@ -1624,6 +1823,22 @@
   }
 
   /* ── Save error ──────────────────────────────────────────────────────────── */
+
+  .stale-bar {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-2);
+    padding: var(--spacing-1) var(--spacing-2) var(--spacing-1) var(--spacing-3);
+    background: var(--color-warning-subtle);
+    border-bottom: 1px solid var(--color-warning);
+  }
+
+  .stale-text {
+    flex: 1;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-primary);
+  }
 
   .save-error-bar {
     flex-shrink: 0;

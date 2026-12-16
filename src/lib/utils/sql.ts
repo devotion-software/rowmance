@@ -384,3 +384,19 @@ export function isMutatingStatement(sql: string): boolean {
     'RENAME',
   ].includes(keyword ?? '');
 }
+
+// Clauses and functions that make a SELECT write, lock or wait.
+const SELECT_SIDE_EFFECTS =
+  /\b(into|for\s+(update|share|no\s+key\s+update|key\s+share)|lock\s+in\s+share\s+mode|nextval|setval|get_lock|release_lock|pg_advisory_\w+|pg_sleep\w*|sleep|benchmark)\b/i;
+
+/**
+ * Whether `sql` is one plain SELECT that's safe to run again unprompted: no
+ * SELECT INTO, row locks or known side-effecting functions. CTEs are refused
+ * since Postgres allows data-modifying ones. Functions in general can't be
+ * checked, so this is a heuristic for refreshing results, not a security check.
+ */
+export function isReadOnlySelect(sql: string): boolean {
+  const body = stripQuotedAndComments(sql).trim().replace(/;\s*$/, '');
+  if (!/^select\b/i.test(body) || body.includes(';')) return false;
+  return !SELECT_SIDE_EFFECTS.test(body);
+}

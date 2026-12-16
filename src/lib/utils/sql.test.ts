@@ -4,6 +4,7 @@ import {
   statementAtCursor,
   isMutatingStatement,
   isDeleteWithoutWhere,
+  isReadOnlySelect,
 } from './sql';
 
 describe('splitStatements', () => {
@@ -141,5 +142,33 @@ describe('isDeleteWithoutWhere', () => {
 
   it('does not false-positive on identifiers containing "where"', () => {
     expect(isDeleteWithoutWhere('DELETE FROM anywhere_table')).toBe(true);
+  });
+});
+
+describe('isReadOnlySelect', () => {
+  it('accepts a plain SELECT, with comments and a trailing semicolon', () => {
+    expect(isReadOnlySelect('SELECT * FROM orders WHERE id > 1;')).toBe(true);
+    expect(isReadOnlySelect('-- recent\nselect id, note from orders /* x */')).toBe(true);
+  });
+
+  it('ignores keywords inside strings and quoted identifiers', () => {
+    expect(isReadOnlySelect("SELECT * FROM t WHERE note = 'select into; for update'")).toBe(true);
+    expect(isReadOnlySelect('SELECT "into" FROM t')).toBe(true);
+  });
+
+  it('rejects other statements, CTEs and several statements', () => {
+    expect(isReadOnlySelect('UPDATE t SET a = 1')).toBe(false);
+    expect(isReadOnlySelect('WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d')).toBe(false);
+    expect(isReadOnlySelect('SELECT 1; DELETE FROM t')).toBe(false);
+    expect(isReadOnlySelect('')).toBe(false);
+  });
+
+  it('rejects SELECTs that write, lock or wait', () => {
+    expect(isReadOnlySelect('SELECT * INTO backup FROM t')).toBe(false);
+    expect(isReadOnlySelect('SELECT * FROM t FOR UPDATE')).toBe(false);
+    expect(isReadOnlySelect('SELECT * FROM t LOCK IN SHARE MODE')).toBe(false);
+    expect(isReadOnlySelect("SELECT nextval('t_id_seq')")).toBe(false);
+    expect(isReadOnlySelect('SELECT pg_advisory_lock(1)')).toBe(false);
+    expect(isReadOnlySelect('SELECT SLEEP(5)')).toBe(false);
   });
 });
