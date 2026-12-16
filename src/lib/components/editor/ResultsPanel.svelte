@@ -28,6 +28,7 @@
   import { useConnections } from '$lib/stores/connections.svelte';
   import type { RowChange, RowDelete } from '$lib/tauri/query';
   import { saveTableChanges } from '$lib/tauri/query';
+  import { useLastOperation } from '$lib/stores/lastOperation.svelte';
   import { qi as dialectQi, formatSqlValue as dialectFmtVal } from '$lib/utils/dialect';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
   import { portal } from '$lib/actions/portal';
@@ -576,6 +577,8 @@
         insertValues,
         deleteChanges,
       );
+      // A remembered table-view operation on these rows would now undo over this save.
+      useLastOperation().clearFor(connectionId, detectedDatabase, detectedTable);
       pendingChanges = new Map();
       pendingDeletedRows = new Map();
       addRowTrigger = 0;

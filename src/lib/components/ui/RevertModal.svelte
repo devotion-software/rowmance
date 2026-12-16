@@ -5,17 +5,14 @@
   import { useRevert, type RevertEntry, type RevertRowChange } from '$lib/stores/revert.svelte';
   import { usePanels } from '$lib/stores/panels.svelte';
   import { useConnections } from '$lib/stores/connections.svelte';
-  import { executeMultiQuery } from '$lib/tauri/query';
-  import {
-    beginTransaction,
-    commitTransaction,
-    rollbackTransaction,
-  } from '$lib/tauri/transactions';
+  import { useLastOperation } from '$lib/stores/lastOperation.svelte';
+  import { runRevertSql } from '$lib/utils/runRevertSql';
   import { errorMessage } from '$lib/utils/errors';
 
   const revert = useRevert();
   const panels = usePanels();
   const connections = useConnections();
+  const lastOperation = useLastOperation();
 
   let expandedIds = $state<Set<string>>(new Set());
   let revertingId = $state<string | null>(null);
@@ -51,29 +48,21 @@
     close();
   }
 
-  /**
-   * Run one entry's revert SQL atomically: in its own transaction, rolled back if
-   * any statement fails. Inside a transaction the user already has open, the
-   * statements just join it (the user commits or rolls back as usual).
-   */
   async function runRevert(entry: RevertEntry): Promise<void> {
-    const ownTx = !connections.isTransactionActive(entry.connectionId);
-    if (ownTx) await beginTransaction(entry.connectionId, entry.database || undefined);
-    try {
-      const results = await executeMultiQuery(
-        entry.connectionId,
-        entry.revertSql,
-        entry.database || null,
-      );
-      // executeMultiQuery reports a failed statement in its result rather than throwing.
-      const failed = results.find((r) => r.error);
-      if (failed) throw new Error(failed.error ?? 'Revert failed');
-      if (ownTx) await commitTransaction(entry.connectionId);
-    } catch (err) {
-      if (ownTx) await rollbackTransaction(entry.connectionId).catch(() => {});
-      throw err;
-    }
+    await runRevertSql(
+      entry.connectionId,
+      entry.database,
+      entry.revertSql,
+      connections.isTransactionActive(entry.connectionId),
+    );
     revert.markReverted(entry.id);
+    // The remembered "last operation" may cover the rows just reverted; undoing
+    // it now would act on rows that no longer look the way it expects.
+    if (entry.source === 'table') {
+      lastOperation.clearFor(entry.connectionId, entry.database, entry.table);
+    } else {
+      lastOperation.clearFor(entry.connectionId);
+    }
   }
 
   async function revertEntry(entry: RevertEntry) {

@@ -32,6 +32,7 @@
   import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { untrack, tick } from 'svelte';
   import { executeSelection, saveTableChanges } from '$lib/tauri/query';
+  import { listIndexes } from '$lib/tauri/schema';
   import Loader from '$lib/components/ui/Loader.svelte';
   import Checkbox from '$lib/components/ui/Checkbox.svelte';
   import type { RowChange, RowDelete } from '$lib/tauri/query';
@@ -49,6 +50,7 @@
   import VirtualRelationModal from '$lib/components/relations/VirtualRelationModal.svelte';
   import PolymorphicVirtualRelationModal from '$lib/components/relations/PolymorphicVirtualRelationModal.svelte';
   import type {
+    DialectInfo,
     QueryResult,
     ColumnMeta,
     ColumnInfo,
@@ -60,6 +62,18 @@
   import { fetchTableSnapshot } from '$lib/utils/tableSnapshot';
   import { relationTargets, type RelationTarget } from '$lib/utils/relationTargets';
   import { buildRevertSql } from '$lib/utils/revertSql';
+  import {
+    undoKeyColumns,
+    generatedKeyColumn,
+    prepareUndoRows,
+    fillGeneratedKeys,
+    normalizeKeyValue,
+    describeOperation,
+    buildUndoSql,
+    MISSING_KEY_REASON,
+  } from '$lib/utils/undoOperation';
+  import { useLastOperation } from '$lib/stores/lastOperation.svelte';
+  import UndoLastOperationButton from '$lib/components/table/UndoLastOperationButton.svelte';
   import { openRelationTarget, fetchRelationQuickView } from '$lib/utils/relationNav';
   import { pickRelationTarget } from '$lib/stores/relationPicker.svelte';
   import { useLiveView } from '$lib/stores/liveView.svelte';
@@ -92,6 +106,7 @@
     formatSqlValue as dialectFmtVal,
     castToText as dialectCastToText,
     defaultDialectInfo,
+    tableRef,
   } from '$lib/utils/dialect';
   import { parseFkViolationError, type FkNavigationInfo } from '$lib/utils/fk-error';
   import {
@@ -152,6 +167,7 @@
   const vrStore = useVirtualRelations();
   const recording = useRecording();
   const revertStore = useRevert();
+  const lastOperation = useLastOperation();
   const tabDrag = useTabDrag();
 
   // ── Table-name drag-to-split ──────────────────────────────────────────────
@@ -489,6 +505,75 @@
     return lines.join('\n');
   }
 
+  // ── Undo last operation ───────────────────────────────────────────────────
+
+  let undoButton = $state<ReturnType<typeof UndoLastOperationButton> | null>(null);
+
+  // An undo run from any tab showing this table leaves this grid stale.
+  let seenUndoSeq = untrack(() => lastOperation.lastUndone?.seq ?? 0);
+  $effect(() => {
+    const undone = lastOperation.lastUndone;
+    if (!undone || undone.seq === seenUndoSeq) return;
+    seenUndoSeq = undone.seq;
+    if (
+      undone.connectionId === connectionId &&
+      undone.database === database &&
+      undone.table === table
+    ) {
+      untrack(() => load(true));
+    }
+  });
+
+  /** Unique indexes to target rows by when the table has no primary key. */
+  async function undoUniqueIndexes(columns: { isPrimaryKey: boolean }[]): Promise<IndexInfo[]> {
+    if (columns.some((c) => c.isPrimaryKey)) return [];
+    const cached = tableSchemaCache.get(`${connectionId}:${database}:${table}`);
+    if (cached) return cached.indexes;
+    return listIndexes(connectionId, database, table, instanceDb).catch((): IndexInfo[] => []);
+  }
+
+  // Keys the database generated for inserted rows, looked up so the undo can delete them.
+
+  function undoTableRef(): { q: (_name: string) => string; ref: string; d: DialectInfo } {
+    const d = connections.getById(connectionId)?.dialectInfo ?? defaultDialectInfo;
+    return { q: (name) => dialectQi(name, d), ref: tableRef(database, table, d), d };
+  }
+
+  /** MAX(key) before an insert, or null when it can't be read. */
+  async function maxKeyValue(keyColumn: string): Promise<{ value: unknown } | null> {
+    const { q, ref } = undoTableRef();
+    try {
+      const res = await executeSelection(
+        connectionId,
+        `SELECT MAX(${q(keyColumn)}) FROM ${ref}`,
+        database,
+        instanceDb,
+      );
+      if (res.error) return null;
+      return { value: normalizeKeyValue(res.rows[0]?.[0] ?? null) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Key values above `after` (all of them when it is null), ascending, or null on failure. */
+  async function keysAbove(keyColumn: string, after: unknown): Promise<unknown[] | null> {
+    const { q, ref, d } = undoTableRef();
+    const where = after === null ? '' : ` WHERE ${q(keyColumn)} > ${dialectFmtVal(after, d)}`;
+    try {
+      const res = await executeSelection(
+        connectionId,
+        `SELECT ${q(keyColumn)} FROM ${ref}${where} ORDER BY ${q(keyColumn)}`,
+        database,
+        instanceDb,
+      );
+      if (res.error) return null;
+      return res.rows.map((r) => normalizeKeyValue(r[0]));
+    } catch {
+      return null;
+    }
+  }
+
   async function saveChanges(): Promise<void> {
     if (!result) return;
     if (pendingDeletedRows.size > 0 && settings.settings.confirmBeforeDelete) {
@@ -628,6 +713,13 @@
         if (!confirmed) return;
       }
 
+      const saveColumns = result.columns;
+      const undoKeys = undoKeyColumns(saveColumns, await undoUniqueIndexes(saveColumns));
+      let undo = prepareUndoRows(revertRows, undoKeys, saveColumns);
+      const genKey = generatedKeyColumn(saveColumns, undoKeys);
+      const maxKeyBefore =
+        genKey && undo.blockedReason === MISSING_KEY_REASON ? await maxKeyValue(genKey) : null;
+
       await saveTableChanges(
         connectionId,
         database,
@@ -637,6 +729,39 @@
         deleteChanges,
         instanceDb,
       );
+      if (genKey && maxKeyBefore) {
+        const generated = await keysAbove(genKey, maxKeyBefore.value);
+        const filled = generated && fillGeneratedKeys(undo.rows, genKey, generated);
+        if (filled) undo = { rows: filled, blockedReason: null };
+      }
+      const identityColumns = saveColumns.filter((c) => c.isAutoIncrement).map((c) => c.name);
+      if (undo.rows.length > 0) {
+        const undoStatements = undo.blockedReason
+          ? { sql: '', rowStatements: 0 }
+          : buildUndoSql(
+              database,
+              table,
+              undo.rows,
+              connections.getById(connectionId)?.dialectInfo ?? defaultDialectInfo,
+              identityColumns,
+              saveColumns,
+            );
+        lastOperation.record({
+          id: crypto.randomUUID(),
+          connectionId,
+          database,
+          table,
+          instanceDb,
+          rows: undo.rows,
+          description: describeOperation(table, undo.rows),
+          undoSql: undoStatements.sql,
+          expectedAffectedRows: undoStatements.rowStatements,
+          identityColumns,
+          connectedAt: connections.getConnectedAt(connectionId)?.getTime(),
+          blockedReason: undo.blockedReason,
+          executedAt: new Date(),
+        });
+      }
       if (connections.isTransactionActive(connectionId) && changesSql) {
         connections.addTxQuery(connectionId, changesSql);
       }
@@ -647,6 +772,7 @@
           table,
           revertRows,
           connections.getById(connectionId)?.dialectInfo ?? defaultDialectInfo,
+          { identityColumns },
         );
         revertStore.add({
           id: crypto.randomUUID(),
@@ -1456,6 +1582,10 @@
       case 'TABLE_DISCARD_CHANGES':
         if (pendingRowCount > 0) discardChanges();
         break;
+      case 'TABLE_UNDO_LAST_OPERATION':
+        // Split panes all match the focus check when nothing has focus; only the focused one acts.
+        if (isFocused) undoButton?.open();
+        break;
       case 'TABLE_SEARCH':
         openLocalSearch();
         break;
@@ -1767,6 +1897,8 @@
           Discard
         </button>
       {/if}
+
+      <UndoLastOperationButton bind:this={undoButton} {connectionId} {database} {table} />
 
       <!-- Insert row button -->
       {#if result !== null && !connectionReadOnly}

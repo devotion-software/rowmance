@@ -70,6 +70,7 @@ export type ShortcutAction =
   | 'SPLIT_FOCUS_PREV'
   | 'TABLE_CLONE_ROW'
   | 'TABLE_COMPARE_CELLS'
+  | 'TABLE_UNDO_LAST_OPERATION'
   | 'CONNECT_TO_CONNECTION'
   | 'REVEAL_IN_TREE';
 
@@ -589,6 +590,16 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     vscode: 'Mod+Shift+D',
     jetbrains: 'Mod+Shift+D',
     vim: 'g m',
+  },
+  {
+    action: 'TABLE_UNDO_LAST_OPERATION',
+    label: 'Undo Last Saved Operation',
+    group: 'Table View',
+    global: false,
+    location: 'table-view',
+    vscode: 'Mod+Alt+Z',
+    jetbrains: 'Mod+Alt+Z',
+    vim: 'g u',
   },
   // ── General ──────────────────────────────────────────────────────────────────
   // All general shortcuts are global: handled by AppShell with no focus guard.
