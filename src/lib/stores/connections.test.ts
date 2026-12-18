@@ -58,6 +58,7 @@ function makeProfile(overrides: Partial<ConnectionProfile> = {}): ConnectionProf
       selectTop: false,
       booleanLiterals: true,
       usesIlike: true,
+      backslashEscapes: false,
       castToText: 'CAST({col} AS TEXT)',
       supportsUserManagement: true,
       hostBasedUsers: false,

@@ -1487,6 +1487,7 @@ pub fn dialect_info(db_type: &str) -> Option<crate::connections::types::DialectI
             select_top: false,
             boolean_literals: false,
             uses_ilike: false,
+            backslash_escapes: true,
             cast_to_text: "CAST({col} AS CHAR)".into(),
             supports_user_management: true,
             host_based_users: true,

@@ -72,6 +72,10 @@ pub struct DialectInfo {
     /// True for PostgreSQL (case-insensitive `ILIKE`); false for engines using `LIKE`.
     #[serde(rename = "usesIlike")]
     pub uses_ilike: bool,
+    /// True for MySQL/MariaDB, where `\` escapes characters inside string
+    /// literals, so a literal backslash must be written as `\\`.
+    #[serde(rename = "backslashEscapes")]
+    pub backslash_escapes: bool,
     /// SQL cast expression to convert a column to a searchable text type.
     /// e.g. `"CAST({col} AS TEXT)"`, `"CAST({col} AS NVARCHAR(MAX))"`.
     /// The placeholder `{col}` is replaced by the caller with the quoted column name.

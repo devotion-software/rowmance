@@ -3460,6 +3460,8 @@
   }
 
   function sqlEscape(val: CellValue): string {
+    const dialect = connectionId ? connectionsStore.getById(connectionId)?.dialectInfo : undefined;
+    if (dialect) return formatSqlValue(val, dialect);
     if (val === null) return 'NULL';
     if (typeof val === 'number' || typeof val === 'boolean') return String(val);
     return `'${String(val).replace(/'/g, "''")}'`;

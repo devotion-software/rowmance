@@ -1,6 +1,6 @@
 /** Generic FK constraint violation error parser driven by DialectInfo.fkViolation hints. */
 import type { DialectInfo } from '$lib/types';
-import { qi } from '$lib/utils/dialect';
+import { formatSqlValue, qi } from '$lib/utils/dialect';
 
 export interface FkNavigationInfo {
   referencingTable: string;
@@ -18,7 +18,8 @@ export function parseFkViolationError(
   dialect: DialectInfo | undefined,
 ): FkNavigationInfo | null {
   const hint = dialect?.fkViolation;
-  if (!hint) return null;
+  if (!dialect || !hint) return null;
+  const quote = (s: string) => formatSqlValue(s, dialect);
 
   const errObj = typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : null;
   const message = errObj ? String(errObj.message ?? '') : String(err);
@@ -44,11 +45,11 @@ export function parseFkViolationError(
       const rowValues = [...deletedRows.values()][0];
       const value = colIdx >= 0 ? rowValues?.[colIdx] : undefined;
       if (value !== undefined && value !== null) {
-        const quotedFkCol = dialect ? qi(fkCol, dialect) : `\`${fkCol.replace(/`/g, '``')}\``;
+        const quotedFkCol = qi(fkCol, dialect);
         filterSql =
           typeof value === 'number' || typeof value === 'boolean'
             ? `${quotedFkCol} = ${value}`
-            : `${quotedFkCol} = '${String(value).replace(/'/g, "''")}'`;
+            : `${quotedFkCol} = ${quote(String(value))}`;
       }
     }
   } else if (hint.columnValuePattern) {
@@ -57,12 +58,10 @@ export function parseFkViolationError(
     if (valMatch) {
       const referencedCol = valMatch[1];
       const rawValue = valMatch[2];
-      const quotedCol = dialect
-        ? qi(referencedCol, dialect)
-        : `"${referencedCol.replace(/"/g, '""')}"`;
+      const quotedCol = qi(referencedCol, dialect);
       filterSql = /^\d+$/.test(rawValue)
         ? `${quotedCol} = ${rawValue}`
-        : `${quotedCol} = '${rawValue.replace(/'/g, "''")}'`;
+        : `${quotedCol} = ${quote(rawValue)}`;
     }
   }
 

@@ -47,6 +47,8 @@ export interface DialectInfo {
   booleanLiterals: boolean;
   /** PostgreSQL supports case-insensitive ILIKE; others use LIKE. */
   usesIlike: boolean;
+  /** MySQL/MariaDB treat backslash as an escape inside string literals. */
+  backslashEscapes: boolean;
   /** CAST template with {col} placeholder, e.g. "CAST({col} AS TEXT)". */
   castToText: string;
 

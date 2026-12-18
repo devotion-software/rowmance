@@ -4,14 +4,14 @@ import { useConnections } from '$lib/stores/connections.svelte';
 import { usePanels } from '$lib/stores/panels.svelte';
 import { executeQuery } from '$lib/tauri/query';
 import type { DialectInfo } from '$lib/types';
-import { defaultDialectInfo, qi, tableRef } from '$lib/utils/dialect';
+import { defaultDialectInfo, formatSqlValue, qi, tableRef } from '$lib/utils/dialect';
 import type { RelationTarget } from '$lib/utils/relationTargets';
 
 type CellValue = string | number | boolean | null;
 
-function literal(value: CellValue): string {
+function literal(value: CellValue, dialect: DialectInfo): string {
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return `'${String(value).replace(/'/g, "''")}'`;
+  return formatSqlValue(value, dialect);
 }
 
 async function targetDialect(target: RelationTarget): Promise<DialectInfo> {
@@ -28,7 +28,7 @@ export async function openRelationTarget(target: RelationTarget, value: CellValu
     connectionId: target.connectionId,
     database: target.database,
     table: target.table,
-    initialFilter: `${qi(target.column, dialect)} = ${literal(value)}`,
+    initialFilter: `${qi(target.column, dialect)} = ${literal(value, dialect)}`,
   });
 }
 
@@ -46,7 +46,7 @@ export async function fetchRelationQuickView(
     const sql = `SELECT * FROM ${tableRef(target.database, target.table, dialect)} WHERE ${qi(
       target.column,
       dialect,
-    )} = ${literal(value)}`;
+    )} = ${literal(value, dialect)}`;
     const sameConnection = target.connectionId === source.connectionId;
     const result = await executeQuery(
       target.connectionId,

@@ -13,6 +13,7 @@ export const defaultDialectInfo: DialectInfo = {
   selectTop: false,
   booleanLiterals: false,
   usesIlike: false,
+  backslashEscapes: false,
   castToText: 'CAST({col} AS TEXT)',
   supportsUserManagement: false,
   hostBasedUsers: false,
@@ -67,5 +68,8 @@ export function formatSqlValue(val: unknown, d: DialectInfo): string {
     return val ? '1' : '0';
   }
   if (typeof val === 'number') return String(val);
-  return `'${String(val).replace(/'/g, "''")}'`;
+  let str = String(val);
+  // MySQL/MariaDB read `\` as an escape, so `App\Models` would be saved as `AppModels`.
+  if (d.backslashEscapes) str = str.replace(/\\/g, '\\\\');
+  return `'${str.replace(/'/g, "''")}'`;
 }
