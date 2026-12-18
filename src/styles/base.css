@@ -70,6 +70,21 @@ kbd {
 :focus:not(:focus-visible) {
   outline: none;
 }
+/* Rows and items inside scrolling lists and menus: draw the ring inside the
+   element so the list's overflow doesn't clip it. */
+[role='menuitem']:focus-visible,
+[role='option']:focus-visible,
+[role='tab']:focus-visible,
+[role='treeitem']:focus-visible,
+.gscroll :focus-visible,
+.ctx-menu :focus-visible,
+.ctx-submenu :focus-visible {
+  outline-offset: -2px;
+}
+/* Menu items also get the hover background, so the focused one stands out. */
+[role='menuitem']:focus-visible {
+  background: var(--color-bg-active);
+}
 
 /* Buttons */
 button {

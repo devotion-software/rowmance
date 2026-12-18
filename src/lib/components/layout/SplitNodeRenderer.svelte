@@ -221,6 +221,11 @@
     outline: none;
   }
 
+  .divider:focus-visible {
+    background: var(--color-accent);
+    opacity: 0.6;
+  }
+
   .divider--col {
     cursor: col-resize;
     width: var(--panel-spacing);

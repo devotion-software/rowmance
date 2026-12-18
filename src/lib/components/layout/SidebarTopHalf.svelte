@@ -757,6 +757,10 @@
     transition: background var(--transition-fast);
   }
 
+  .panel-item:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--color-accent);
+  }
+
   .panel-item:hover {
     background: var(--color-bg-hover);
     color: var(--color-text-primary);
