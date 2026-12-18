@@ -9,6 +9,8 @@
   import { slide, fade } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import Sidebar from './Sidebar.svelte';
+  import TableSmIcon from '$lib/components/icons/TableSmIcon.svelte';
+  import { useQueryEditorTables } from '$lib/stores/queryEditorTables.svelte';
   import SplitPanel from './SplitPanel.svelte';
   import RightSidebar from './RightSidebar.svelte';
   import StatusBar from './StatusBar.svelte';
@@ -168,6 +170,23 @@
   });
 
   type ViewMode = 'data' | 'structure' | 'sql';
+
+  const queryEditorTables = useQueryEditorTables();
+
+  /** Tables the focused query tab's current statement uses, shown as title bar chips. */
+  const queryTabTables = $derived(
+    focusedContent.kind === 'query_editor' ? queryEditorTables.get(focusedContent.editorId) : [],
+  );
+
+  function openQueryTable(database: string, table: string): void {
+    if (focusedContent.kind !== 'query_editor') return;
+    panelStore.openInFocused({
+      kind: 'table_browser',
+      connectionId: focusedContent.connectionId,
+      database,
+      table,
+    });
+  }
 
   const activeView = $derived.by((): ViewMode | null => {
     switch (focusedContent.kind) {
@@ -1034,6 +1053,27 @@
           onclick={() => switchView('sql')}
           title="DDL">SQL</button
         >
+      </div>
+    {/if}
+
+    {#if queryTabTables.length > 0}
+      <div
+        class="query-tables"
+        data-tauri-drag-region="false"
+        role="group"
+        aria-label="Tables in this query"
+      >
+        {#each queryTabTables as t (`${t.database}.${t.table}`)}
+          <button
+            class="query-table-chip"
+            type="button"
+            onclick={() => openQueryTable(t.database, t.table)}
+            title="Open {t.database ? `${t.database}.` : ''}{t.table}"
+          >
+            <TableSmIcon width={12} height={12} />
+            <span class="query-table-name">{t.table}</span>
+          </button>
+        {/each}
       </div>
     {/if}
 
@@ -2199,6 +2239,44 @@
   }
 
   /* ── View switcher ─────────────────────────────────────────────────────── */
+
+  .query-tables {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+    flex-shrink: 1;
+  }
+
+  .query-table-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    padding: 4px 10px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-bg-secondary);
+    color: var(--color-accent);
+    font-size: var(--font-size-xs);
+    font-family: var(--font-family-ui);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    transition:
+      background var(--transition-fast),
+      color var(--transition-fast);
+  }
+
+  .query-table-chip:hover {
+    background: var(--color-bg-hover);
+  }
+
+  .query-table-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 160px;
+  }
 
   .view-switcher {
     display: flex;

@@ -98,6 +98,8 @@
   import PlayIcon from '$lib/components/icons/PlayIcon.svelte';
   import CodeBracketsIcon from '$lib/components/icons/CodeBracketsIcon.svelte';
   import SearchIcon from '$lib/components/icons/SearchIcon.svelte';
+  import { useQueryEditorTables } from '$lib/stores/queryEditorTables.svelte';
+  import { queryTables } from '$lib/utils/queryTables';
 
   interface Props {
     connectionId: string;
@@ -167,6 +169,10 @@
     ),
   );
   let activeResultTab = $state(untrack(() => cached?.activeResultTab ?? 0));
+  /** Cursor offset in the editor, for finding the statement being written. */
+  let cursorPos = $state(0);
+  /** Bumped when schemaRef.tables changes (schemaRef itself isn't reactive). */
+  let schemaVersion = $state(0);
 
   // ── Editor session (pinned connection for variable persistence) ───────────
 
@@ -977,6 +983,7 @@
     const cachedSchema = editorSchemaCache.get(connId);
     schemaRef.connectionId = connId;
     schemaRef.tables = cachedSchema?.tables ?? [];
+    schemaVersion++;
     schemaRef.columns = new Map();
     if (cachedSchema) applySchemaDatabases(cachedSchema.databases);
     try {
@@ -985,6 +992,7 @@
       });
       if (schemaRef.connectionId !== connId) return;
       schemaRef.tables = schema.tables;
+      schemaVersion++;
     } catch {
       // Schema load failed — completions just won't show table/column names.
     }
@@ -1971,6 +1979,9 @@
           if (update.docChanged) {
             sqlText = update.state.doc.toString();
           }
+          if (update.docChanged || update.selectionSet) {
+            cursorPos = update.state.selection.main.head;
+          }
         }),
         EditorView.domEventHandlers({
           mousedown(event, view) {
@@ -2046,7 +2057,32 @@
     };
   });
 
+  // ── Tables the current statement uses (for the tree and title bar) ────────
+
+  const queryEditorTables = useQueryEditorTables();
+
+  $effect(() => {
+    if (!editorId) return;
+    void schemaVersion;
+    const statement = statementAtCursor(sqlText, cursorPos);
+    const db = selectedDatabase;
+    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    const found: { database: string; table: string }[] = [];
+    for (const ref of queryTables(statement)) {
+      let matches = schemaRef.tables.filter((t) => same(t.name, ref.table));
+      if (ref.qualifier) matches = matches.filter((t) => same(t.database, ref.qualifier!));
+      else if (matches.length > 1) matches = matches.filter((t) => t.database === db);
+      if (matches.length !== 1) continue;
+      const m = matches[0];
+      if (!found.some((f) => f.database === m.database && f.table === m.name)) {
+        found.push({ database: m.database, table: m.name });
+      }
+    }
+    queryEditorTables.set(editorId, found);
+  });
+
   onDestroy(() => {
+    if (editorId) queryEditorTables.clear(editorId);
     unlistenShortcut?.();
     unlistenQueryCount?.();
     if (editorId) sessionRelease(editorId).catch(() => {});

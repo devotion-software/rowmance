@@ -4,6 +4,7 @@
   Visual design matches Glass Workspace spec: chevron + color-dot-with-glow + name.
 -->
 <script lang="ts">
+  import { useQueryEditorTables } from '$lib/stores/queryEditorTables.svelte';
   import { suppressTextSelection } from '$lib/utils/suppressTextSelection';
   import { useConnections } from '$lib/stores/connections.svelte';
   import { useTags } from '$lib/stores/tags.svelte';
@@ -499,13 +500,22 @@
 
   const focusedContent = $derived(panelStore.focusedPanel?.content);
 
+  const queryEditorTables = useQueryEditorTables();
+
+  /** Tables the focused query tab's current statement uses. */
+  const focusedQueryTables = $derived(
+    focusedContent?.kind === 'query_editor' ? queryEditorTables.get(focusedContent.editorId) : [],
+  );
+
   function isTableActive(connectionId: string, database: string, tableName: string): boolean {
-    return (
-      focusedContent?.kind === 'table_browser' &&
-      focusedContent.connectionId === connectionId &&
-      focusedContent.database === database &&
-      focusedContent.table === tableName
-    );
+    const c = focusedContent;
+    if (c?.kind === 'table_browser') {
+      return c.connectionId === connectionId && c.database === database && c.table === tableName;
+    }
+    if (c?.kind === 'query_editor' && c.connectionId === connectionId) {
+      return focusedQueryTables.some((t) => t.database === database && t.table === tableName);
+    }
+    return false;
   }
 
   /** The table shown in the focused tab (data or structure), if any. */
