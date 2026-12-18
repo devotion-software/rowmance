@@ -315,7 +315,7 @@
     if (!sel) return;
     const obj = buildCopyObject(
       sel.columns.map((c) => c.name),
-      sel.row,
+      displayRow,
       expansions,
     );
     navigator.clipboard.writeText(JSON.stringify(obj, null, 2)).then(() => {
@@ -325,6 +325,91 @@
   }
 
   const sel = $derived(cellSelectionStore.current);
+
+  // ── Editing (top-level columns of the selected row) ────────────────────────
+
+  const canEdit = $derived(sel?.editor?.canEdit() ?? false);
+
+  /** The selected row with its unsaved changes applied. */
+  const displayRow = $derived.by((): CellValue[] => {
+    if (!sel) return [];
+    return sel.columns.map((c, i) => {
+      const pending = sel.editor?.pending(c.name);
+      return pending !== undefined ? pending : (sel.row[i] ?? null);
+    });
+  });
+
+  let editingCol = $state<string | null>(null);
+  let editText = $state('');
+  let editIsJson = $state(false);
+  let editError = $state<string | null>(null);
+
+  // A different row (or table) ends any edit in progress.
+  $effect(() => {
+    void sel;
+    editingCol = null;
+  });
+
+  function startEdit(col: string, value: CellValue): void {
+    if (!canEdit) return;
+    const nested = parseJsonField(value);
+    editIsJson = nested !== undefined;
+    editText =
+      nested !== undefined ? JSON.stringify(nested, null, 2) : value === null ? '' : String(value);
+    editError = null;
+    editingCol = col;
+  }
+
+  function commitEdit(value?: CellValue): void {
+    const col = editingCol;
+    if (!col || !sel?.editor) return;
+    const idx = sel.columns.findIndex((c) => c.name === col);
+    const original = displayRow[idx] ?? null;
+    let next: CellValue;
+    if (value !== undefined) {
+      next = value;
+    } else if (editIsJson) {
+      try {
+        const parsed: unknown = JSON.parse(editText);
+        // Keep the column's text compact if it was compact.
+        const wasPretty = typeof original === 'string' && original.includes('\n');
+        next = wasPretty ? JSON.stringify(parsed, null, 2) : JSON.stringify(parsed);
+      } catch {
+        editError = 'Invalid JSON';
+        return;
+      }
+    } else if (typeof original === 'number' && editText.trim() !== '' && !isNaN(Number(editText))) {
+      next = Number(editText);
+    } else {
+      next = editText;
+    }
+    editingCol = null;
+    if (next === original) return;
+    if (!sel.editor.set(col, next)) {
+      toast.addToast("This row isn't on the current page, so it can't be edited here", 'info');
+    }
+  }
+
+  function cancelEdit(): void {
+    editingCol = null;
+    editError = null;
+  }
+
+  function handleEditKeydown(e: KeyboardEvent): void {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelEdit();
+    } else if (e.key === 'Enter' && (!editIsJson || e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      commitEdit();
+    }
+  }
+
+  function focusOnMount(el: HTMLElement): void {
+    el.focus();
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.select();
+  }
   const hasFkColumns = $derived(
     !!sel && sel.columns.some((c, i) => c.name in fkTargets && (sel.row[i] ?? null) !== null),
   );
@@ -339,6 +424,9 @@
   {:else}
     <div class="toolbar">
       <span class="ctx-label"><span class="ctx-table">{sel.table}</span></span>
+      {#if canEdit}
+        <span class="edit-hint">Double-click a value to edit</span>
+      {/if}
       <div class="toolbar-gap"></div>
       {#if hasFkColumns}
         <button class="icon-btn" onclick={expandAll} title="Expand all">
@@ -459,28 +547,76 @@
               >
               <span class="json-colon">:</span>
 
-              <span
-                class="json-value"
-                class:jv-string={typeof value === 'string' && !hasFk && nested === undefined}
-                class:jv-number={typeof value === 'number'}
-                class:jv-boolean={typeof value === 'boolean'}
-                class:jv-null={value === null}
-                class:jv-object={(hasFk && isExpanded && !child?.loading) || nested !== undefined}
-              >
-                {#if nested !== undefined}
-                  {openBrace(nested)}{#if !nestedOpen}{closeBrace(nested)}{/if}
-                {:else if child?.loading}
-                  <Spinner label="Loading" />
-                {:else if hasFk && isExpanded}
-                  {'{'}
-                {:else if value === null}
-                  null
-                {:else if typeof value === 'string'}
-                  "{value}"
-                {:else}
-                  {String(value)}
-                {/if}
-              </span>
+              {#if depth === 1 && editingCol === col}
+                <span class="edit-wrap">
+                  {#if editIsJson}
+                    <textarea
+                      class="edit-input edit-textarea"
+                      class:edit-invalid={editError !== null}
+                      bind:value={editText}
+                      onkeydown={handleEditKeydown}
+                      onblur={() => commitEdit()}
+                      use:focusOnMount
+                      rows={Math.min(12, editText.split('\n').length + 1)}
+                      aria-label="Edit {col}"
+                    ></textarea>
+                  {:else}
+                    <input
+                      class="edit-input"
+                      bind:value={editText}
+                      onkeydown={handleEditKeydown}
+                      onblur={() => commitEdit()}
+                      use:focusOnMount
+                      aria-label="Edit {col}"
+                    />
+                  {/if}
+                  <button
+                    class="edit-null-btn"
+                    onmousedown={(e) => e.preventDefault()}
+                    onclick={() => commitEdit(null)}
+                    title="Set to NULL">NULL</button
+                  >
+                  {#if editError}<span class="edit-error">{editError}</span>{/if}
+                </span>
+              {:else}
+                <svelte:element
+                  this={depth === 1 && canEdit ? 'button' : 'span'}
+                  type={depth === 1 && canEdit ? 'button' : undefined}
+                  role={depth === 1 && canEdit ? undefined : 'presentation'}
+                  class="json-value"
+                  class:editable={depth === 1 && canEdit}
+                  class:pending={depth === 1 && sel?.editor?.pending(col) !== undefined}
+                  title={depth === 1 && canEdit ? 'Double-click to edit' : undefined}
+                  ondblclick={depth === 1 ? () => startEdit(col, value) : undefined}
+                  onkeydown={depth === 1
+                    ? (e: KeyboardEvent) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          startEdit(col, value);
+                        }
+                      }
+                    : undefined}
+                  class:jv-string={typeof value === 'string' && !hasFk && nested === undefined}
+                  class:jv-number={typeof value === 'number'}
+                  class:jv-boolean={typeof value === 'boolean'}
+                  class:jv-null={value === null}
+                  class:jv-object={(hasFk && isExpanded && !child?.loading) || nested !== undefined}
+                >
+                  {#if nested !== undefined}
+                    {openBrace(nested)}{#if !nestedOpen}{closeBrace(nested)}{/if}
+                  {:else if child?.loading}
+                    <Spinner label="Loading" />
+                  {:else if hasFk && isExpanded}
+                    {'{'}
+                  {:else if value === null}
+                    null
+                  {:else if typeof value === 'string'}
+                    "{value}"
+                  {:else}
+                    {String(value)}
+                  {/if}
+                </svelte:element>
+              {/if}
 
               {#if hasFk && !isExpanded && !child?.loading && value !== null}
                 {@const target = fkTs[col]}
@@ -548,7 +684,7 @@
 
       {@render entries(
         sel.columns.map((c) => c.name),
-        sel.row,
+        displayRow,
         fkTargets,
         expansions,
         1,
@@ -777,6 +913,74 @@
 
   .jv-string {
     color: var(--color-success, #22c55e);
+  }
+
+  .json-value.editable {
+    padding: 0;
+    font: inherit;
+    text-align: left;
+    background: none;
+    border: none;
+    cursor: text;
+    border-radius: var(--radius-sm);
+  }
+  .json-value.editable:hover,
+  .json-value.editable:focus-visible {
+    background: var(--color-bg-hover);
+    outline: none;
+  }
+  .json-value.pending {
+    background: color-mix(in srgb, var(--color-warning, #f59e0b) 18%, transparent);
+    border-radius: var(--radius-sm);
+  }
+
+  .edit-wrap {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+  }
+  .edit-input {
+    flex: 1;
+    min-width: 80px;
+    padding: 1px 4px;
+    font: inherit;
+    color: var(--color-text-primary);
+    background: var(--color-bg-primary);
+    border: 1px solid var(--color-accent);
+    border-radius: var(--radius-sm);
+    outline: none;
+  }
+  .edit-textarea {
+    resize: vertical;
+    white-space: pre;
+  }
+  .edit-input.edit-invalid {
+    border-color: var(--color-danger);
+  }
+  .edit-null-btn {
+    padding: 1px 5px;
+    font: inherit;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+    background: transparent;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+  .edit-null-btn:hover {
+    color: var(--color-text-primary);
+    background: var(--color-bg-hover);
+  }
+  .edit-error {
+    font-size: var(--font-size-xs);
+    color: var(--color-danger);
+  }
+  .edit-hint {
+    margin-left: var(--spacing-2);
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
   }
   .jv-number {
     color: color-mix(in srgb, var(--color-accent) 90%, white);

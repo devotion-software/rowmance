@@ -1996,6 +1996,46 @@
     });
   }
 
+  // ── Edits from outside the grid (the JSON sidebar) ─────────────────────────
+
+  /** The key of `row` (a row object this grid handed out) if it's on the current page. */
+  function rowKeyOnPage(row: CellValue[]): string | null {
+    const r = pageRows.indexOf(row);
+    return r < 0 ? null : buildRowKey(row, columns, pageOffset + r);
+  }
+
+  /** Whether cells can be edited here at all. */
+  export function canEditCells(): boolean {
+    return editable && !readOnly;
+  }
+
+  /** The unsaved value of a cell of `row`, or undefined if it hasn't been changed. */
+  export function pendingCellValue(row: CellValue[], colName: string): CellValue | undefined {
+    const key = rowKeyOnPage(row);
+    if (key === null) return undefined;
+    const rowMap = pendingChanges.get(key);
+    return rowMap?.has(colName) ? (rowMap.get(colName) as CellValue) : undefined;
+  }
+
+  /**
+   * Stages a change to one cell of `row`, exactly like editing it in the grid
+   * (it shows as pending until saved). False if the row isn't on this page.
+   */
+  export function stageCellEdit(row: CellValue[], colName: string, value: CellValue): boolean {
+    if (!canEditCells()) return false;
+    const key = rowKeyOnPage(row);
+    const colIdx = columns.findIndex((c) => c.name === colName);
+    if (key === null || colIdx < 0) return false;
+    if (!originalRows.has(key)) {
+      const next = new Map(originalRows);
+      next.set(key, [...row]);
+      originalRows = next;
+    }
+    applyPendingChange(key, colName, row[colIdx], value);
+    onChangePending?.(pendingChanges, originalRows);
+    return true;
+  }
+
   /** Focuses and scrolls to a row index within the currently loaded page. */
   export function goToRow(rowIdx: number): boolean {
     if (rowIdx < 0 || rowIdx >= rows.length) return false;

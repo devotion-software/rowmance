@@ -44,7 +44,7 @@
     type RevertRowChange,
     type RevertColumnChange,
   } from '$lib/stores/revert.svelte';
-  import { useCellSelection } from '$lib/stores/cellSelection.svelte';
+  import { useCellSelection, type CellSelectionEditor } from '$lib/stores/cellSelection.svelte';
   import { usePanels, dirtyKeyForContent } from '$lib/stores/panels.svelte';
   import { useVirtualRelations } from '$lib/stores/virtualRelations.svelte';
   import VirtualRelationModal from '$lib/components/relations/VirtualRelationModal.svelte';
@@ -1387,6 +1387,15 @@
 
   // ── Cell selection (feeds the Relations panel) ────────────────────────────
 
+  /** Lets the JSON sidebar edit the selected row through the grid. */
+  function rowEditor(row: CellValue[]): CellSelectionEditor {
+    return {
+      canEdit: () => dataTableRef?.canEditCells() ?? false,
+      pending: (col) => dataTableRef?.pendingCellValue(row, col),
+      set: (col, value) => dataTableRef?.stageCellEdit(row, col, value) ?? false,
+    };
+  }
+
   function handleCellSelect(colIndex: number, row: CellValue[]): void {
     if (!result) return;
     const col = result.columns[colIndex];
@@ -1399,6 +1408,7 @@
       cellValue: row[colIndex],
       row,
       columns: result.columns,
+      editor: rowEditor(row),
     });
   }
 
@@ -1409,6 +1419,7 @@
       table,
       row,
       columns: cols,
+      editor: rowEditor(row),
     });
   }
 
