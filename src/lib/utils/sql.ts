@@ -128,6 +128,19 @@ export function splitStatements(sql: string): string[] {
  * Used by the "run under cursor" editor action.
  */
 export function statementAtCursor(sql: string, cursorPos: number): string {
+  const { from, to } = statementRangeAtCursor(sql, cursorPos);
+  return sql.slice(from, to);
+}
+
+/**
+ * The [from, to) offsets of the statement containing the cursor, trimmed of
+ * surrounding whitespace and excluding its semicolon; the whole (trimmed)
+ * document if it can't be determined.
+ */
+export function statementRangeAtCursor(
+  sql: string,
+  cursorPos: number,
+): { from: number; to: number } {
   // Find statement boundaries by locating semicolons outside quoted regions.
   const boundaries: number[] = [-1]; // start sentinel
   let i = 0;
@@ -181,16 +194,22 @@ export function statementAtCursor(sql: string, cursorPos: number): string {
   }
   boundaries.push(sql.length); // end sentinel
 
+  const trimmed = (start: number, end: number) => {
+    while (start < end && /\s/.test(sql[start])) start++;
+    while (end > start && /\s/.test(sql[end - 1])) end--;
+    return { from: start, to: end };
+  };
+
   // Find the segment whose range contains cursorPos.
   for (let b = 0; b < boundaries.length - 1; b++) {
     const start = boundaries[b] + 1;
     const end = boundaries[b + 1];
     if (cursorPos >= start && cursorPos <= end) {
-      return sql.slice(start, end).trim();
+      return trimmed(start, end);
     }
   }
 
-  return sql.trim();
+  return trimmed(0, sql.length);
 }
 
 /**

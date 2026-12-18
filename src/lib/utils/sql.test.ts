@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   splitStatements,
   statementAtCursor,
+  statementRangeAtCursor,
   isMutatingStatement,
   isDeleteWithoutWhere,
   isReadOnlySelect,
@@ -170,5 +171,20 @@ describe('isReadOnlySelect', () => {
     expect(isReadOnlySelect("SELECT nextval('t_id_seq')")).toBe(false);
     expect(isReadOnlySelect('SELECT pg_advisory_lock(1)')).toBe(false);
     expect(isReadOnlySelect('SELECT SLEEP(5)')).toBe(false);
+  });
+});
+
+describe('statementRangeAtCursor', () => {
+  it('returns the trimmed range of the statement under the cursor', () => {
+    const sql = 'SELECT 1;\n  SELECT 2 ;\nSELECT 3';
+    const r = statementRangeAtCursor(sql, 13);
+    expect(sql.slice(r.from, r.to)).toBe('SELECT 2');
+    expect(statementAtCursor(sql, 13)).toBe('SELECT 2');
+  });
+
+  it('falls back to the whole trimmed document', () => {
+    const sql = '  SELECT 1  ';
+    const r = statementRangeAtCursor(sql, 100);
+    expect(sql.slice(r.from, r.to)).toBe('SELECT 1');
   });
 });

@@ -68,6 +68,7 @@
   import {
     splitStatements,
     statementAtCursor,
+    statementRangeAtCursor,
     isMutatingStatement,
     isReadOnlySelect,
     stripLineComments,
@@ -78,6 +79,7 @@
   import { getFkValueContext } from '$lib/utils/sqlFkContext';
   import Select from '$lib/components/ui/Select.svelte';
   import AiModal from '$lib/components/ai/AiModal.svelte';
+  import AiAmendModal from '$lib/components/ai/AiAmendModal.svelte';
   import QueryBuilderModal from '$lib/components/editor/QueryBuilderModal.svelte';
   import { portal } from '$lib/actions/portal';
   import { queryEditorCache } from '$lib/stores/queryEditorState';
@@ -295,7 +297,43 @@
     hasSelection: boolean;
     selectionSql: string;
     cursorSql: string;
+    /** Document ranges of the selection and of the statement under the cursor. */
+    selectionRange: { from: number; to: number };
+    cursorRange: { from: number; to: number };
   } | null>(null);
+
+  /** "Amend with AI": the text being amended and where it was in the document. */
+  let amendTarget = $state<{
+    target: 'selection' | 'query';
+    sql: string;
+    from: number;
+    to: number;
+  } | null>(null);
+
+  /** Replace the amended text, if it's still where it was (or still somewhere unique). */
+  function applyAmend(newSql: string): void {
+    const t = amendTarget;
+    amendTarget = null;
+    if (!t || !editorView) return;
+    const doc = editorView.state.doc.toString();
+    let from = t.from;
+    if (doc.slice(t.from, t.to) !== t.sql) {
+      const first = doc.indexOf(t.sql);
+      if (first < 0 || doc.indexOf(t.sql, first + 1) >= 0) {
+        toast.addToast(
+          "The query changed while the AI was working, so it wasn't replaced",
+          'error',
+        );
+        return;
+      }
+      from = first;
+    }
+    editorView.dispatch({
+      changes: { from, to: from + t.sql.length, insert: newSql },
+      selection: { anchor: from, head: from + newSql.length },
+    });
+    editorView.focus();
+  }
 
   // ── Inline Notes ──────────────────────────────────────────────────────────
 
@@ -2028,13 +2066,20 @@
             const selectionSql = hasSelection ? state.sliceDoc(from, to).trim() : '';
             const pos =
               view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? state.selection.main.head;
-            const cursorSql = statementAtCursor(sqlText, pos);
+            const cursorRange = statementRangeAtCursor(sqlText, pos);
+            const cursorSql = sqlText.slice(cursorRange.from, cursorRange.to);
+            // The selection, trimmed of surrounding whitespace like selectionSql.
+            const selText = state.sliceDoc(from, to);
+            const lead = selText.length - selText.trimStart().length;
+            const selectionRange = { from: from + lead, to: from + lead + selectionSql.length };
             editorContextMenu = {
               x: event.clientX,
               y: event.clientY,
               hasSelection,
               selectionSql,
               cursorSql,
+              selectionRange,
+              cursorRange,
             };
             return true;
           },
@@ -2673,6 +2718,15 @@
             aiModal = { mode: 'explain', sql };
           }}>Explain selection</button
         >
+        <button
+          class="note-menu-item note-menu-item--ai"
+          role="menuitem"
+          disabled={!ctx.selectionSql}
+          onmousedown={() => {
+            amendTarget = { target: 'selection', sql: ctx.selectionSql, ...ctx.selectionRange };
+            editorContextMenu = null;
+          }}>Amend selection with AI…</button
+        >
       {/if}
     {:else}
       <button
@@ -2693,6 +2747,15 @@
             editorContextMenu = null;
             aiModal = { mode: 'explain', sql };
           }}>Explain query under cursor</button
+        >
+        <button
+          class="note-menu-item note-menu-item--ai"
+          role="menuitem"
+          disabled={!ctx.cursorSql}
+          onmousedown={() => {
+            amendTarget = { target: 'query', sql: ctx.cursorSql, ...ctx.cursorRange };
+            editorContextMenu = null;
+          }}>Amend query under cursor with AI…</button
         >
       {/if}
     {/if}
@@ -2748,6 +2811,17 @@
       }}
     />
   {/if}
+{/if}
+
+{#if amendTarget}
+  <AiAmendModal
+    sql={amendTarget.sql}
+    target={amendTarget.target}
+    {connectionId}
+    database={selectedDatabase}
+    onreplace={applyAmend}
+    onclose={() => (amendTarget = null)}
+  />
 {/if}
 
 {#if pendingDestructiveConfirm}

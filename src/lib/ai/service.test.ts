@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildGenerateUserMessage, extractSql } from './service';
+import { buildAmendUserMessage, buildGenerateUserMessage, extractSql } from './service';
 
 const schema = `Database: app\n\nTables:\n\nmembers:\n    id int [PK]\n    email varchar\n\norders:\n    id int [PK]\n`;
 
@@ -32,5 +32,14 @@ describe('extractSql', () => {
     expect(extractSql('  WITH x AS (SELECT 1) SELECT * FROM x  ')).toBe(
       'WITH x AS (SELECT 1) SELECT * FROM x',
     );
+  });
+});
+
+describe('buildAmendUserMessage', () => {
+  it('includes the query and the requested change', () => {
+    const msg = buildAmendUserMessage('  SELECT * FROM users  ', ' only active ones ');
+    expect(msg).toContain('SELECT * FROM users\n');
+    expect(msg).toContain('Change requested:\nonly active ones');
+    expect(msg).toContain('whole changed query');
   });
 });

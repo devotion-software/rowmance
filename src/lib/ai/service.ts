@@ -539,6 +539,47 @@ export function buildGenerateUserMessage(request: string, schemaContext?: string
   return lines.join('\n');
 }
 
+export function buildAmendUserMessage(sql: string, instruction: string): string {
+  return [
+    `Change this SQL query as requested, keeping everything else the same:`,
+    '',
+    sql.trim(),
+    '',
+    `Change requested:`,
+    instruction.trim(),
+    '',
+    'Reply with the whole changed query, SQL only.',
+  ].join('\n');
+}
+
+/** Rewrite `sql` to make the change described in `instruction`. */
+export async function amendQuery(
+  config: AiConfig,
+  sql: string,
+  instruction: string,
+  connectionId: string,
+  database: string,
+  dialectInfo: DialectInfo,
+): Promise<string> {
+  if (config.provider === 'none') throw new Error('No AI provider configured');
+
+  let schemaContext = '';
+  if (config.contextLevel !== 'none' && database) {
+    schemaContext = await buildSchemaContext(
+      connectionId,
+      database,
+      config.contextLevel,
+      config.dataSampleRows,
+      dialectInfo,
+    );
+  }
+  // Like generating, the structure is all that's needed.
+  const structureContext = schemaContext ? stripSampleData(schemaContext) : '';
+  const systemPrompt = buildGenerateSystemPrompt(dialectInfo, structureContext || undefined);
+  const raw = await callAi(config, systemPrompt, buildAmendUserMessage(sql, instruction));
+  return extractSql(raw);
+}
+
 const SQL_START =
   /^\s*(SELECT|WITH|INSERT|UPDATE|DELETE|MERGE|REPLACE|CREATE|ALTER|DROP|TRUNCATE|SHOW|EXPLAIN|CALL|EXEC)\b/i;
 
