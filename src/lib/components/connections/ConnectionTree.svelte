@@ -53,6 +53,9 @@
   import CtxSep from '$lib/components/ui/CtxSep.svelte';
   import CtxSubmenuItem from '$lib/components/ui/CtxSubmenuItem.svelte';
   import DbObjectsTree from './DbObjectsTree.svelte';
+  import CharsetCollationFields from './CharsetCollationFields.svelte';
+  import DatabaseCharsetDialog from './DatabaseCharsetDialog.svelte';
+  import { charsetSupport, createDatabaseSql, validSettings } from '$lib/utils/dbCharset';
   import { createTemplate, objectFamily, viewEditScript } from '$lib/utils/dbObjects';
   import type { ConnectionProfile, ConnectionGroup, TableInfo } from '$lib/types';
   import { qi, tableRef as dialectTableRef } from '$lib/utils/dialect';
@@ -272,6 +275,10 @@
 
   let createDbModal = $state<CreateDbModal | null>(null);
   let createDbName = $state('');
+  let createDbCharset = $state('');
+  let createDbCollation = $state('');
+  /** The database whose character set / collation dialog is open. */
+  let charsetDialog = $state<{ connectionId: string; database: string } | null>(null);
   let createDbError = $state('');
   let createDbLoading = $state(false);
 
@@ -1073,6 +1080,8 @@
     const { connectionId } = staticDbCtx;
     staticDbCtx = null;
     createDbName = '';
+    createDbCharset = '';
+    createDbCollation = '';
     createDbError = '';
     createDbModal = { connectionId };
   }
@@ -1512,6 +1521,8 @@
     const { profile } = connCtx;
     connCtx = null;
     createDbName = '';
+    createDbCharset = '';
+    createDbCollation = '';
     createDbError = '';
     createDbModal = { connectionId: profile.id };
   }
@@ -1526,10 +1537,22 @@
     const { connectionId } = createDbModal;
     const profile = connectionStore.getById(connectionId);
     const d = profile?.dialectInfo;
+    const isDatabase = d?.hasInstanceDatabases || d?.usesDatabaseKeyword;
+    const family = objectFamily(profile?.dbType);
+    const charsetChoice = {
+      charset: createDbCharset || null,
+      collation: createDbCollation || null,
+    };
+    if (!validSettings(charsetChoice)) {
+      createDbError = 'Invalid character set or collation';
+      return;
+    }
     const sql =
-      d?.hasInstanceDatabases || d?.usesDatabaseKeyword
-        ? `CREATE DATABASE ${qi(name, d)}`
-        : `CREATE SCHEMA ${d ? qi(name, d) : `"${name}"`}`;
+      isDatabase && d && family && charsetSupport(family)
+        ? createDatabaseSql(family, name, charsetChoice, d)
+        : isDatabase
+          ? `CREATE DATABASE ${qi(name, d!)}`
+          : `CREATE SCHEMA ${d ? qi(name, d) : `"${name}"`}`;
     createDbLoading = true;
     createDbError = '';
     try {
@@ -2839,6 +2862,15 @@
         }
       }}>New Query Editor</CtxItem
     >
+    {#if charsetSupport(objectFamily(dbCtxProfile?.dbType))}
+      <CtxItem
+        onclick={() => {
+          if (!dbCtx) return;
+          charsetDialog = { connectionId: dbCtx.connectionId, database: dbCtx.database };
+          dbCtx = null;
+        }}>Character Set & Collation…</CtxItem
+      >
+    {/if}
     <CtxSep />
     <CtxItem onclick={ctxRefreshDatabase}>Refresh</CtxItem>
     <CtxItem onclick={ctxOpenErd}>Open ERD</CtxItem>
@@ -2868,6 +2900,15 @@
       <CtxSep />
     {/if}
     <CtxItem onclick={ctxNewQueryEditorForInstanceDb}>New Query Editor</CtxItem>
+    {#if charsetSupport(objectFamily(instDbProfile?.dbType))}
+      <CtxItem
+        onclick={() => {
+          if (!instDbCtx) return;
+          charsetDialog = { connectionId: instDbCtx.connectionId, database: instDbCtx.instanceDb };
+          instDbCtx = null;
+        }}>Collation…</CtxItem
+      >
+    {/if}
     <CtxSep />
     <CtxItem onclick={ctxRefreshInstanceDb}>Refresh</CtxItem>
     <CtxItem
@@ -3192,6 +3233,9 @@
 
 {#if createDbModal}
   {@const createDbDialect = connectionStore.getById(createDbModal.connectionId)?.dialectInfo}
+  {@const createDbFamily = objectFamily(
+    connectionStore.getById(createDbModal.connectionId)?.dbType,
+  )}
   {@const dbLabel = createDbDialect?.hasInstanceDatabases
     ? 'Database'
     : (createDbDialect?.dbLabel ?? 'Database')}
@@ -3222,6 +3266,15 @@
           }}
           autofocus
         />
+        {#if createDbFamily && charsetSupport(createDbFamily) && (createDbDialect?.hasInstanceDatabases || createDbDialect?.usesDatabaseKeyword)}
+          <CharsetCollationFields
+            connectionId={createDbModal.connectionId}
+            family={createDbFamily}
+            bind:charset={createDbCharset}
+            bind:collation={createDbCollation}
+            idPrefix="create-db"
+          />
+        {/if}
         {#if createDbError}
           <ErrorMessage message={createDbError} />
         {/if}
@@ -3234,6 +3287,21 @@
       </div>
     </div>
   </Modal>
+{/if}
+
+{#if charsetDialog}
+  {@const cdProfile = connectionStore.getById(charsetDialog.connectionId)}
+  {@const cdFamily = objectFamily(cdProfile?.dbType)}
+  {#if cdProfile && cdFamily}
+    <DatabaseCharsetDialog
+      connectionId={charsetDialog.connectionId}
+      family={cdFamily}
+      database={charsetDialog.database}
+      dialect={cdProfile.dialectInfo}
+      readOnly={cdProfile.readOnly}
+      onclose={() => (charsetDialog = null)}
+    />
+  {/if}
 {/if}
 
 {#if createSchemaModal}
