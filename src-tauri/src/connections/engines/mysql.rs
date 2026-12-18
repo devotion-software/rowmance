@@ -177,11 +177,8 @@ impl DatabaseEngine for MySqlEngine {
     }
 
     async fn execute_ddl(&self, sql: &str) -> Result<(), RowmanceError> {
-        sqlx::query(sql)
-            .execute(&self.pool)
-            .await
-            .map(|_| ())
-            .map_err(RowmanceError::Database)
+        let mut conn = self.pool.acquire().await.map_err(RowmanceError::Database)?;
+        execute_statement(&mut conn, sql).await.map(|_| ())
     }
 
     async fn count_query_rows(
@@ -973,11 +970,7 @@ impl EngineTransaction for MySqlTransaction {
     }
 
     async fn execute_raw(&mut self, sql: &str) -> Result<(), RowmanceError> {
-        sqlx::query(sql)
-            .execute(&mut self.conn)
-            .await
-            .map(|_| ())
-            .map_err(RowmanceError::Database)
+        execute_statement(&mut self.conn, sql).await.map(|_| ())
     }
 
     async fn commit(&mut self) -> Result<(), RowmanceError> {
@@ -1087,15 +1080,40 @@ async fn execute_on_mysql_conn(
             affected_rows: None,
         })
     } else {
-        let result = sqlx::query(exec_sql)
-            .execute(&mut *conn)
-            .await
-            .map_err(RowmanceError::Database)?;
+        let affected = execute_statement(conn, exec_sql).await?;
         Ok(EngineQueryResult {
             columns: vec![],
             rows: vec![],
-            affected_rows: Some(result.rows_affected()),
+            affected_rows: Some(affected),
         })
+    }
+}
+
+/// Whether MySQL refused a statement because it can't be prepared (error
+/// 1295: CREATE TRIGGER / PROCEDURE / FUNCTION / EVENT, LOCK TABLES, …).
+fn is_unpreparable(err: &sqlx::Error) -> bool {
+    err.as_database_error().is_some_and(|d| {
+        d.code().as_deref() == Some("HY000")
+            && d.message()
+                .contains("not supported in the prepared statement protocol")
+    })
+}
+
+/// Run a statement that returns no rows, as a prepared statement, falling
+/// back to the text protocol for statements MySQL can't prepare. Returns the
+/// number of affected rows.
+async fn execute_statement(
+    conn: &mut sqlx::mysql::MySqlConnection,
+    sql: &str,
+) -> Result<u64, RowmanceError> {
+    match sqlx::query(sql).execute(&mut *conn).await {
+        Ok(result) => Ok(result.rows_affected()),
+        Err(err) if is_unpreparable(&err) => conn
+            .execute(sqlx::raw_sql(sql))
+            .await
+            .map(|r| r.rows_affected())
+            .map_err(RowmanceError::Database),
+        Err(err) => Err(RowmanceError::Database(err)),
     }
 }
 

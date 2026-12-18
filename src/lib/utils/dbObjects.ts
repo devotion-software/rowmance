@@ -193,6 +193,12 @@ export function definitionSql(
 ): string {
   switch (family) {
     case 'mysql':
+      // SHOW CREATE TRIGGER can't run as a prepared statement, so rebuild it.
+      if (obj.kind === 'trigger') {
+        return `SELECT TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, EVENT_OBJECT_TABLE, ACTION_STATEMENT
+FROM information_schema.TRIGGERS
+WHERE TRIGGER_SCHEMA = ${lit(schema, family)} AND TRIGGER_NAME = ${lit(obj.name, family)}`;
+      }
       return `SHOW CREATE ${mysqlKeyword(obj.kind)} ${objectRef(family, schema, obj.name, d)}`;
     case 'postgres':
       return obj.kind === 'trigger'
@@ -217,6 +223,11 @@ export function definitionFromResult(
 ): string {
   if (result.rows.length === 0) return '';
   if (family === 'mysql') {
+    if (result.columns.some((c) => /^ACTION_STATEMENT$/i.test(c.name))) {
+      const [name, timing, event, table, body] = result.rows[0].map((v) => String(v ?? ''));
+      const q = (id: string) => `\`${id.replace(/`/g, '``')}\``;
+      return `CREATE TRIGGER ${q(name)} ${timing} ${event} ON ${q(table)} FOR EACH ROW ${body}`;
+    }
     const idx = result.columns.findIndex((c) =>
       /^(SQL Original Statement|Create (Event|Procedure|Function))$/i.test(c.name),
     );

@@ -77,6 +77,23 @@ describe('dbObjects', () => {
     expect(def).toBe('CREATE TRIGGER t ...');
   });
 
+  it('rebuilds MySQL triggers from information_schema', () => {
+    const def = definitionFromResult('mysql', {
+      columns: [
+        { name: 'TRIGGER_NAME' },
+        { name: 'ACTION_TIMING' },
+        { name: 'EVENT_MANIPULATION' },
+        { name: 'EVENT_OBJECT_TABLE' },
+        { name: 'ACTION_STATEMENT' },
+      ] as never,
+      rows: [['t', 'BEFORE', 'INSERT', 'users', 'BEGIN SET NEW.x = 1; END']],
+    });
+    expect(def).toBe(
+      'CREATE TRIGGER `t` BEFORE INSERT ON `users` FOR EACH ROW BEGIN SET NEW.x = 1; END',
+    );
+    expect(splitStatements(def + ';\nSELECT 1')).toHaveLength(2);
+  });
+
   it('builds an edit script that runs as drop then create', () => {
     const def = 'CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW BEGIN SET NEW.x = 1; END';
     const script = editScript('mysql', 'shop', obj({ kind: 'trigger', name: 't' }), def, mysql);
