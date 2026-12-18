@@ -173,7 +173,15 @@
   $effect(() => {
     const r = result;
     const selRows = dtChartSelectedRows;
-    if (!r || !isFocused) return;
+    if (!r) return;
+    if (!isFocused) {
+      // Keep an open chart of this table current (Live view, edits) without
+      // making it the sidebar's source.
+      untrack(() =>
+        chartStore.updateRows(itemId, r.rows as (string | number | boolean | null)[][], selRows),
+      );
+      return;
+    }
     untrack(() =>
       chartStore.update({
         columns: r.columns as import('$lib/types').ColumnMeta[],

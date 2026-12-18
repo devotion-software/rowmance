@@ -6,6 +6,8 @@ vi.mock('$lib/tauri/query', () => ({
   executeQuery: (...args: unknown[]) => executeQuery(...args),
   executeMultiQuery: (...args: unknown[]) => executeMultiQuery(...args),
 }));
+const connections = vi.hoisted(() => ({ isActive: vi.fn(() => true), connect: vi.fn() }));
+vi.mock('$lib/stores/connections.svelte', () => ({ useConnections: () => connections }));
 
 import { useChartData, type ChartSourceData } from './chartData.svelte';
 
@@ -89,5 +91,57 @@ describe('chart store', () => {
     expect(store.canRefresh('q3')).toBe(false);
     await store.refresh('q3');
     expect(executeMultiQuery).not.toHaveBeenCalled();
+  });
+
+  it('polls a Live source only while a chart shows it', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = useChartData();
+      executeMultiQuery.mockResolvedValue([{ columns: cols, rows: [[7]] }]);
+      store.update(source('live1', { connectionId: 'c', sql: 'SELECT n FROM t' }));
+      store.setLive('live1', 5000);
+      expect(store.liveInterval('live1')).toBe(5000);
+
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(executeMultiQuery).not.toHaveBeenCalled();
+
+      const unwatch = store.watch('live1');
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(executeMultiQuery).toHaveBeenCalledTimes(1);
+      expect(store.get('live1')?.allRows).toEqual([[7]]);
+      expect(store.lastRefreshed('live1')).not.toBeNull();
+
+      unwatch();
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(executeMultiQuery).toHaveBeenCalledTimes(1);
+
+      const again = store.watch('live1');
+      store.setLive('live1', null);
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(executeMultiQuery).toHaveBeenCalledTimes(1);
+      again();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never goes Live on a statement that changes data', () => {
+    const store = useChartData();
+    store.update(source('del', { connectionId: 'c', sql: 'DELETE FROM t' }));
+    store.setLive('del', 5000);
+    expect(store.liveInterval('del')).toBeNull();
+  });
+
+  it('loads a missing source from its SQL without making it current', async () => {
+    const store = useChartData();
+    store.update(source('cur'));
+    executeMultiQuery.mockResolvedValue([{ columns: cols, rows: [[3]] }]);
+    await store.load(
+      'saved-chart:1',
+      { connectionId: 'c', sql: 'SELECT n FROM t' },
+      { source: 'S' },
+    );
+    expect(store.get('saved-chart:1')?.allRows).toEqual([[3]]);
+    expect(store.current?.sourceId).toBe('cur');
   });
 });

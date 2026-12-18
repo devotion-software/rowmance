@@ -3,6 +3,7 @@ import { executeQuery, executeMultiQuery } from '$lib/tauri/query';
 import { isMutatingStatement } from '$lib/utils/sql';
 import { errorMessage } from '$lib/utils/errors';
 import { useConnections } from '$lib/stores/connections.svelte';
+import { normalizePollIntervalMs, startWidgetPoller } from '$lib/utils/widget-poll';
 
 type CellValue = string | number | boolean | null;
 
@@ -44,6 +45,8 @@ export interface ChartConfig {
   bins: number;
   /** The chart's own colours; unset entries use the palette from Settings. */
   colors?: string[];
+  /** Re-query this often while the chart is open (saved with the chart). */
+  liveIntervalMs?: number;
 }
 
 /** Oldest sources are dropped beyond this, so row data doesn't pile up. */
@@ -86,15 +89,74 @@ async function runSpec(
   return { columns: r.columns as ColumnMeta[], rows: r.rows as CellValue[][] };
 }
 
+/** Re-run a source's SQL and replace its rows with the fresh ones. */
+async function refreshSource(sourceId: string): Promise<void> {
+  const src = sources[sourceId];
+  const spec = src?.query;
+  if (!spec || refreshing[sourceId] || isMutatingStatement(spec.sql)) return;
+  refreshing = { ...refreshing, [sourceId]: true };
+  const { [sourceId]: _old, ...otherErrors } = refreshErrors;
+  refreshErrors = otherErrors;
+  try {
+    const result = await runSpec(spec);
+    const rows = 'rows' in result ? result.rows : null;
+    const error = 'error' in result ? result.error : null;
+    const latest = sources[sourceId];
+    if (rows && latest) {
+      // Selected rows refer to the old data, so drop them.
+      sources = { ...sources, [sourceId]: { ...latest, allRows: rows, selectedRows: [] } };
+      lastRefreshedAt = { ...lastRefreshedAt, [sourceId]: Date.now() };
+    }
+    if (error) refreshErrors = { ...refreshErrors, [sourceId]: error };
+  } catch (err) {
+    refreshErrors = { ...refreshErrors, [sourceId]: errorMessage(err) };
+  } finally {
+    refreshing = { ...refreshing, [sourceId]: false };
+  }
+}
+
+// ── Live ───────────────────────────────────────────────────────────────────────
+
+let liveIntervals = $state<Record<string, number>>({});
+let lastRefreshedAt = $state<Record<string, number>>({});
+const watchers = new Map<string, number>();
+const pollers = new Map<string, { ms: number; stop: () => void }>();
+
+/** Start or stop a source's poller to match its Live setting and whether it's shown. */
+function syncPoller(sourceId: string) {
+  const ms = liveIntervals[sourceId];
+  const wanted = !!ms && (watchers.get(sourceId) ?? 0) > 0 && !!sources[sourceId];
+  const running = pollers.get(sourceId);
+  if (running && (!wanted || running.ms !== ms)) {
+    running.stop();
+    pollers.delete(sourceId);
+  }
+  if (wanted && !pollers.has(sourceId)) {
+    pollers.set(sourceId, {
+      ms,
+      stop: startWidgetPoller({
+        intervalMs: ms,
+        run: () => refreshSource(sourceId),
+        isBusy: () => refreshing[sourceId] ?? false,
+      }),
+    });
+  }
+}
+
 function setSource(data: ChartSourceData) {
   const next = { ...sources };
   delete next[data.sourceId];
   next[data.sourceId] = data;
   const ids = Object.keys(next);
+  const evicted: string[] = [];
   for (const id of ids.slice(0, Math.max(0, ids.length - MAX_SOURCES))) {
-    if (id !== currentId) delete next[id];
+    if (id !== currentId) {
+      delete next[id];
+      evicted.push(id);
+    }
   }
   sources = next;
+  for (const id of [data.sourceId, ...evicted]) syncPoller(id);
 }
 
 export function useChartData() {
@@ -190,28 +252,40 @@ export function useChartData() {
       return !!spec && !isMutatingStatement(spec.sql);
     },
     /** Re-run a source's SQL and replace its rows with the fresh ones. */
-    async refresh(sourceId: string): Promise<void> {
-      const src = sources[sourceId];
-      const spec = src?.query;
-      if (!spec || refreshing[sourceId] || isMutatingStatement(spec.sql)) return;
-      refreshing = { ...refreshing, [sourceId]: true };
-      const { [sourceId]: _old, ...otherErrors } = refreshErrors;
-      refreshErrors = otherErrors;
-      try {
-        const result = await runSpec(spec);
-        const rows = 'rows' in result ? result.rows : null;
-        const error = 'error' in result ? result.error : null;
-        const latest = sources[sourceId];
-        if (rows && latest) {
-          // Selected rows refer to the old data, so drop them.
-          sources = { ...sources, [sourceId]: { ...latest, allRows: rows, selectedRows: [] } };
-        }
-        if (error) refreshErrors = { ...refreshErrors, [sourceId]: error };
-      } catch (err) {
-        refreshErrors = { ...refreshErrors, [sourceId]: errorMessage(err) };
-      } finally {
-        refreshing = { ...refreshing, [sourceId]: false };
+    refresh(sourceId: string): Promise<void> {
+      return refreshSource(sourceId);
+    },
+
+    /** How often a source is re-queried while Live, or null when it isn't. */
+    liveInterval(sourceId: string): number | null {
+      return liveIntervals[sourceId] ?? null;
+    },
+    /** When a source's rows were last fetched by a refresh or Live poll. */
+    lastRefreshed(sourceId: string): number | null {
+      return lastRefreshedAt[sourceId] ?? null;
+    },
+    /** Turn Live on (re-query every `intervalMs`) or off (null) for a source. */
+    setLive(sourceId: string, intervalMs: number | null) {
+      const ms = normalizePollIntervalMs(intervalMs);
+      if (ms && !isMutatingStatement(sources[sourceId]?.query?.sql ?? 'x')) {
+        liveIntervals = { ...liveIntervals, [sourceId]: ms };
+      } else {
+        const { [sourceId]: _off, ...rest } = liveIntervals;
+        liveIntervals = rest;
       }
+      syncPoller(sourceId);
+    },
+    /**
+     * Note that a view is showing a source. A Live source is only polled
+     * while something shows it; call the returned function on unmount.
+     */
+    watch(sourceId: string): () => void {
+      watchers.set(sourceId, (watchers.get(sourceId) ?? 0) + 1);
+      syncPoller(sourceId);
+      return () => {
+        watchers.set(sourceId, Math.max(0, (watchers.get(sourceId) ?? 1) - 1));
+        syncPoller(sourceId);
+      };
     },
   };
 }

@@ -571,6 +571,7 @@ export type PanelKind =
         useSelectedOnly: boolean;
         bins: number;
         colors?: string[];
+        liveIntervalMs?: number;
       };
     }
   | { kind: 'empty' };

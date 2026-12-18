@@ -10,6 +10,7 @@
  */
 import type { PanelKind, SplitNode } from '$lib/types';
 import { CHART_TYPES } from '$lib/charts/chartConfig';
+import { normalizePollIntervalMs } from '$lib/utils/widget-poll';
 
 export const SESSION_SNAPSHOT_VERSION = 1;
 /** Longest single text field (SQL, description, annotations) kept for one tab. */
@@ -234,6 +235,9 @@ function sanitizeChart(raw: Record<string, unknown>): PanelKind | null {
       sizeColumn: str(cfg.sizeColumn),
       useSelectedOnly: cfg.useSelectedOnly === true,
       bins: Number.isInteger(cfg.bins) ? (cfg.bins as number) : 20,
+      ...(normalizePollIntervalMs(cfg.liveIntervalMs) && {
+        liveIntervalMs: normalizePollIntervalMs(cfg.liveIntervalMs) as number,
+      }),
       ...(Array.isArray(cfg.colors) && {
         colors: cfg.colors.filter((c): c is string => typeof c === 'string').slice(0, 64),
       }),

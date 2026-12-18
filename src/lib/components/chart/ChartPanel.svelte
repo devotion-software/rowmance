@@ -21,6 +21,7 @@
   } from '$lib/stores/savedCharts.svelte';
   import { isMutatingStatement } from '$lib/utils/sql';
   import { errorMessage } from '$lib/utils/errors';
+  import { POLL_INTERVAL_PRESETS, formatPollInterval } from '$lib/utils/widget-poll';
   import {
     CHART_TYPES,
     buildChartConfig,
@@ -63,6 +64,8 @@
     bins: number;
     /** This chart's own colours; unset entries use the palette from Settings. */
     colors?: string[];
+    /** Re-query this often while the chart is open. */
+    liveIntervalMs?: number;
   }
 
   const {
@@ -325,6 +328,31 @@
     if (heatmapEl) drawHeatmap(heatmapEl, spec(), columns, activeRows, themeFrom(heatmapEl));
   }
 
+  // ── Live ─────────────────────────────────────────────────────────────────────
+
+  const liveMs = $derived(sourceData ? chartStore.liveInterval(sourceData.sourceId) : null);
+  const lastRefreshed = $derived(sourceData ? chartStore.lastRefreshed(sourceData.sourceId) : null);
+  const liveOptions = $derived.by(() => {
+    const opts = POLL_INTERVAL_PRESETS.map((p) => ({ value: String(p.ms), label: p.label }));
+    if (liveMs && !POLL_INTERVAL_PRESETS.some((p) => p.ms === liveMs)) {
+      opts.unshift({ value: String(liveMs), label: formatPollInterval(liveMs) });
+    }
+    return opts;
+  });
+
+  // Live sources are polled only while a chart of them is on screen.
+  $effect(() => {
+    const id = sourceData?.sourceId;
+    if (!id) return;
+    return untrack(() => chartStore.watch(id));
+  });
+
+  function toggleLive() {
+    if (!sourceData) return;
+    const fallback = settingsStore.settings.queryLivePollIntervalMs || 5000;
+    chartStore.setLive(sourceData.sourceId, liveMs ? null : fallback);
+  }
+
   // ── Colours ──────────────────────────────────────────────────────────────────
 
   const swatchCount = $derived(colorsInUse(spec(), columns, activeRows));
@@ -396,6 +424,7 @@
       useSelectedOnly,
       bins,
       ...(colors.some((c) => c) && { colors: [...colors] }),
+      ...(liveMs && { liveIntervalMs: liveMs }),
     };
   }
 
@@ -458,6 +487,17 @@
           </label>
         {/if}
         {#if chartStore.canRefresh(sourceData.sourceId)}
+          <button
+            class="live-btn"
+            class:on={!!liveMs}
+            title={liveMs
+              ? 'Stop updating the chart'
+              : 'Keep the chart up to date by re-running its query'}
+            aria-pressed={!!liveMs}
+            onclick={toggleLive}
+          >
+            <span class="live-dot" aria-hidden="true"></span>Live
+          </button>
           {@const isRefreshing = chartStore.isRefreshing(sourceData.sourceId)}
           <button
             class="icon-btn"
@@ -580,6 +620,23 @@
         {/if}
       </div>
     </div>
+
+    {#if liveMs}
+      <div class="live-row">
+        <span class="live-label">Updates every</span>
+        <Select
+          value={String(liveMs)}
+          options={liveOptions}
+          size="sm"
+          aria-label="Live update interval"
+          class="live-select"
+          onchange={(v) => chartStore.setLive(sourceData.sourceId, Number(v))}
+        />
+        {#if lastRefreshed}
+          <span class="live-label">· {new Date(lastRefreshed).toLocaleTimeString()}</span>
+        {/if}
+      </div>
+    {/if}
 
     {#if naming}
       <form
@@ -757,6 +814,65 @@
 </div>
 
 <style>
+  .live-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    font-size: 10px;
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-text-muted);
+    background: none;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+
+  .live-btn:hover {
+    color: var(--color-text-primary);
+  }
+
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.6;
+  }
+
+  .live-btn.on {
+    color: var(--color-success, #10b981);
+    border-color: currentColor;
+  }
+
+  .live-btn.on .live-dot {
+    opacity: 1;
+    animation: live-pulse 1.6s ease-in-out infinite;
+  }
+
+  @keyframes live-pulse {
+    50% {
+      opacity: 0.3;
+    }
+  }
+
+  .live-row {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-1);
+    padding: 0 var(--spacing-3) var(--spacing-2);
+  }
+
+  .live-label {
+    font-size: 10px;
+    color: var(--color-text-muted);
+    white-space: nowrap;
+  }
+
+  .live-row :global(.live-select) {
+    width: 110px;
+  }
+
   .save-form {
     display: flex;
     align-items: center;

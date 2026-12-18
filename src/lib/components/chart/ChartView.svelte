@@ -55,6 +55,15 @@
     void chartStore.load(sourceId, spec, label);
   }
 
+  // A chart saved (or opened) as Live comes back Live.
+  let liveApplied = false;
+  $effect(() => {
+    const ms = config?.liveIntervalMs;
+    if (liveApplied || !ms || !sourceId || !hasData) return;
+    liveApplied = true;
+    if (!chartStore.liveInterval(sourceId)) chartStore.setLive(sourceId, ms);
+  });
+
   // Fetch the data once when it's missing; after an error, wait for Retry.
   $effect(() => {
     if (!sourceId || !spec || hasData || loading || loadError) return;
