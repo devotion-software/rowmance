@@ -9,6 +9,7 @@
  * secret are never written.
  */
 import type { PanelKind, SplitNode } from '$lib/types';
+import { CHART_TYPES } from '$lib/charts/chartConfig';
 
 export const SESSION_SNAPSHOT_VERSION = 1;
 /** Longest single text field (SQL, description, annotations) kept for one tab. */
@@ -173,6 +174,8 @@ export function sanitizeContent(raw: unknown): PanelKind | null {
       const conversationId = id(raw.conversationId);
       return conversationId ? { kind: 'ai_chat', conversationId } : null;
     }
+    case 'chart':
+      return sanitizeChart(raw);
     case 'settings':
     case 'speed_analysis':
     case 'releases':
@@ -184,8 +187,64 @@ export function sanitizeContent(raw: unknown): PanelKind | null {
   }
 }
 
+const CHART_TYPE_KEYS = new Set(CHART_TYPES.map((t) => t.key));
+
+/**
+ * A chart tab is restored when it can reload its data: a saved chart, or a
+ * chart that kept the SQL behind it. Its settings come back as they were
+ * when the tab was opened.
+ */
+function sanitizeChart(raw: Record<string, unknown>): PanelKind | null {
+  const savedChartId = optId(raw.savedChartId);
+  const q = isRecord(raw.query) ? raw.query : null;
+  const connectionId = q ? id(q.connectionId) : null;
+  const sql = q ? optText(q.sql) : undefined;
+  const query =
+    q && connectionId && sql
+      ? {
+          connectionId,
+          sql,
+          ...(typeof q.database === 'string' && { database: q.database }),
+          ...(typeof q.instanceDb === 'string' && { instanceDb: q.instanceDb }),
+          ...(Number.isInteger(q.page) && { page: q.page as number }),
+          ...(Number.isInteger(q.pageSize) && { pageSize: q.pageSize as number }),
+        }
+      : undefined;
+  if (!savedChartId && !query) return null;
+  const chartId = optId(raw.chartId) ?? crypto.randomUUID();
+  const content: PanelKind = {
+    kind: 'chart',
+    chartId,
+    sourceId: savedChartId ? `saved-chart:${savedChartId}` : `restored-chart:${chartId}`,
+  };
+  if (savedChartId) content.savedChartId = savedChartId;
+  if (query) content.query = query;
+  const label = optId(raw.sourceLabel);
+  if (label) content.sourceLabel = label;
+  const cfg = isRecord(raw.initialConfig) ? raw.initialConfig : null;
+  if (cfg && typeof cfg.chartType === 'string' && CHART_TYPE_KEYS.has(cfg.chartType as never)) {
+    const str = (v: unknown) => (typeof v === 'string' ? v : '');
+    content.initialConfig = {
+      title: str(cfg.title),
+      chartType: cfg.chartType,
+      xColumn: str(cfg.xColumn),
+      yColumn: str(cfg.yColumn),
+      y2Column: str(cfg.y2Column),
+      colorColumn: str(cfg.colorColumn),
+      sizeColumn: str(cfg.sizeColumn),
+      useSelectedOnly: cfg.useSelectedOnly === true,
+      bins: Number.isInteger(cfg.bins) ? (cfg.bins as number) : 20,
+      ...(Array.isArray(cfg.colors) && {
+        colors: cfg.colors.filter((c): c is string => typeof c === 'string').slice(0, 64),
+      }),
+    };
+  }
+  return content;
+}
+
 /** The connection a tab belongs to, if any. */
 export function contentConnectionId(content: PanelKind): string | null {
+  if (content.kind === 'chart') return content.query?.connectionId ?? null;
   return 'connectionId' in content ? content.connectionId : null;
 }
 
@@ -204,6 +263,7 @@ export function restoresDormant(content: PanelKind): boolean {
     case 'user_manager':
     case 'server_admin':
     case 'dashboard':
+    case 'chart':
       return true;
     default:
       return false;

@@ -28,7 +28,9 @@
   import CtxItem from '$lib/components/ui/CtxItem.svelte';
   import CtxSep from '$lib/components/ui/CtxSep.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
-  import { usePanels } from '$lib/stores/panels.svelte';
+  import { useChartData } from '$lib/stores/chartData.svelte';
+  import { openChartTab } from '$lib/charts/openChart';
+  import SavedChartsList from '$lib/components/chart/SavedChartsList.svelte';
   import { movePanel, orderPanels, toggleHidden } from '$lib/utils/panelOrder';
 
   type ActivePanel =
@@ -76,7 +78,7 @@
   const DEFAULT_ORDER = PANELS.map((p) => p.id);
 
   const settingsStore = useSettings();
-  const panelStore = usePanels();
+  const chartStore = useChartData();
 
   const panelOrder = $derived(
     orderPanels(DEFAULT_ORDER, settingsStore.settings.rightSidebarPanelOrder ?? []),
@@ -260,19 +262,18 @@
       </div>
     {:else if activePanel === 'chart'}
       <div id="panel-chart" role="tabpanel" aria-label="Chart" class="chart-tabpanel">
-        <ChartPanel
-          compact
-          onOpenAsTab={(config: SerializedChartConfig, sourceId: string) => {
-            panelStore.openInFocused({
-              kind: 'chart',
-              chartId: crypto.randomUUID(),
-              sourceId,
-              initialConfig: config,
-            });
-            // The tab shows the same chart full size, so get the sidebar out of the way.
-            document.dispatchEvent(new CustomEvent('close-right-sidebar'));
-          }}
-        />
+        <div class="chart-main">
+          <ChartPanel
+            compact
+            onOpenAsTab={(config: SerializedChartConfig, sourceId: string) => {
+              const source = chartStore.get(sourceId);
+              if (source) openChartTab(source, config);
+              // The tab shows the same chart full size, so get the sidebar out of the way.
+              document.dispatchEvent(new CustomEvent('close-right-sidebar'));
+            }}
+          />
+        </div>
+        <SavedChartsList />
       </div>
     {/if}
   </div>
@@ -369,6 +370,13 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+  }
+
+  .chart-main {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
 
   .chart-tabpanel {

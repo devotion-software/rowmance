@@ -547,6 +547,19 @@ export type PanelKind =
       chartId?: string;
       /** The table or query the chart was opened from (see the chartData store). */
       sourceId?: string;
+      /** A saved chart shown in this tab; its query and settings come from the saved copy. */
+      savedChartId?: string;
+      /** The SQL behind the chart, so the tab can reload its data after a restart. */
+      query?: {
+        connectionId: string;
+        sql: string;
+        database?: string | null;
+        instanceDb?: string | null;
+        page?: number;
+        pageSize?: number;
+      };
+      /** Label for the data when the tab reloads it, e.g. "users — shop". */
+      sourceLabel?: string;
       initialConfig?: {
         title: string;
         chartType: string;

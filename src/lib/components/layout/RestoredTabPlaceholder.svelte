@@ -40,6 +40,8 @@
         return 'Server admin';
       case 'dashboard':
         return dashboards.getById(content.dashboardId)?.name ?? 'Dashboard';
+      case 'chart':
+        return content.sourceLabel ?? content.initialConfig?.title ?? 'Chart';
       default:
         return 'Tab';
     }
@@ -61,6 +63,8 @@
   <p class="restored-hint">Reopened from your last session.</p>
   {#if content.kind === 'dashboard'}
     <button class="restored-action" onclick={onload}>Load dashboard</button>
+  {:else if content.kind === 'chart' && !connectionId}
+    <button class="restored-action" onclick={onload}>Load chart</button>
   {:else if connectionId}
     <button class="restored-action" onclick={connect} disabled={connecting}>
       {connecting ? 'Connecting…' : `Connect to ${profile?.name ?? 'database'}`}

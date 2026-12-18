@@ -39,6 +39,43 @@ function oneSplit(contents: PanelKind[], focusedIndex = 0): LiveSession {
 const noQueries = () => undefined;
 
 describe('sanitizeContent', () => {
+  it('restores chart tabs that can reload their data', () => {
+    const restored = sanitizeContent({
+      kind: 'chart',
+      chartId: 'c1',
+      sourceId: 'editor-1',
+      query: { connectionId: 'conn', sql: 'SELECT 1', database: 'shop', sessionId: 's' },
+      sourceLabel: 'Query',
+      initialConfig: { chartType: 'line', xColumn: 'a', yColumn: 'b', colors: ['#000000', 3] },
+    });
+    expect(restored).toMatchObject({
+      kind: 'chart',
+      chartId: 'c1',
+      sourceId: 'restored-chart:c1',
+      query: { connectionId: 'conn', sql: 'SELECT 1', database: 'shop' },
+      sourceLabel: 'Query',
+      initialConfig: { chartType: 'line', xColumn: 'a', yColumn: 'b', colors: ['#000000'] },
+    });
+    expect(restored && 'query' in restored && restored.query).not.toHaveProperty('sessionId');
+  });
+
+  it('restores saved chart tabs and drops charts with no way to reload', () => {
+    expect(sanitizeContent({ kind: 'chart', chartId: 'saved:x', savedChartId: 'x' })).toEqual({
+      kind: 'chart',
+      chartId: 'saved:x',
+      sourceId: 'saved-chart:x',
+      savedChartId: 'x',
+    });
+    expect(sanitizeContent({ kind: 'chart', chartId: 'c', sourceId: 's' })).toBeNull();
+    expect(
+      sanitizeContent({
+        kind: 'chart',
+        savedChartId: 'x',
+        initialConfig: { chartType: 'not-a-chart' },
+      }),
+    ).not.toHaveProperty('initialConfig');
+  });
+
   it('keeps only known fields for table tabs', () => {
     const content = { ...table('users'), initialFilter: 'id = 1', extra: 'x' };
     expect(sanitizeContent(content)).toEqual(table('users'));

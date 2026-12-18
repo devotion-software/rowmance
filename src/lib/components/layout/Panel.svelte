@@ -173,6 +173,9 @@
     <ChartView
       initialConfig={(panel.content.initialConfig as SerializedChartConfig | undefined) ?? null}
       sourceId={panel.content.sourceId}
+      savedChartId={panel.content.savedChartId}
+      query={panel.content.query}
+      sourceLabel={panel.content.sourceLabel}
       {itemId}
       {splitId}
     />

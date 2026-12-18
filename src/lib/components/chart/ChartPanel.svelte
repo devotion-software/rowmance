@@ -13,6 +13,14 @@
   import SqlHighlight from '$lib/components/ui/SqlHighlight.svelte';
   import { usePanels } from '$lib/stores/panels.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
+  import { openChartTab } from '$lib/charts/openChart';
+  import {
+    persistableQuery,
+    savedChartSourceId,
+    useSavedCharts,
+  } from '$lib/stores/savedCharts.svelte';
+  import { isMutatingStatement } from '$lib/utils/sql';
+  import { errorMessage } from '$lib/utils/errors';
   import {
     CHART_TYPES,
     buildChartConfig,
@@ -39,6 +47,8 @@
      * the sidebar leaves it unset and remembers settings per source.
      */
     configKey?: string | null;
+    /** The saved chart this tab shows; Save then updates it. */
+    savedChartId?: string | null;
   }
 
   export interface SerializedChartConfig {
@@ -61,6 +71,7 @@
     initialConfig = null,
     sourceId = null,
     configKey = null,
+    savedChartId = null,
   }: Props = $props();
 
   const chartStore = useChartData();
@@ -82,13 +93,81 @@
 
   /** Open another chart of the same data in a new tab, starting from these settings. */
   function openCopyAsTab() {
-    if (!sourceData) return;
-    panelStore.openInFocused({
-      kind: 'chart',
-      chartId: crypto.randomUUID(),
-      sourceId: sourceData.sourceId,
-      initialConfig: getConfig(),
-    });
+    if (sourceData) openChartTab(sourceData, getConfig());
+  }
+
+  // ── Saving ───────────────────────────────────────────────────────────────────
+
+  const savedStore = useSavedCharts();
+  const savedChart = $derived(savedChartId ? savedStore.getById(savedChartId) : null);
+  const canSave = $derived.by(
+    () => !!sourceData?.query && !isMutatingStatement(sourceData.query.sql),
+  );
+  let naming = $state(false);
+  let saveName = $state('');
+  let saving = $state(false);
+
+  async function saveChart() {
+    if (!sourceData?.query || saving) return;
+    if (savedChart) {
+      saving = true;
+      try {
+        await savedStore.update(savedChart.id, {
+          name: savedChart.name,
+          connectionId: savedChart.connectionId,
+          query: savedChart.query,
+          config: getConfig(),
+        });
+        toast.addToast(`Saved “${savedChart.name}”`, 'success', 2000);
+      } catch (err) {
+        toast.addToast(`Couldn't save the chart: ${errorMessage(err)}`, 'error', 4000);
+      } finally {
+        saving = false;
+      }
+      return;
+    }
+    saveName = getConfig().title || 'Chart';
+    naming = true;
+  }
+
+  async function confirmSave() {
+    const name = saveName.trim();
+    const src = sourceData;
+    if (!name || !src?.query || saving) return;
+    saving = true;
+    try {
+      const config = getConfig();
+      const saved = await savedStore.create({
+        name,
+        connectionId: src.query.connectionId,
+        query: src.query,
+        config,
+      });
+      naming = false;
+      toast.addToast(`Saved chart “${name}”`, 'success', 2500);
+      if (!compact) {
+        // This tab becomes the saved chart, keeping the data it already has.
+        const sourceId = savedChartSourceId(saved.id);
+        chartStore.put({
+          ...src,
+          sourceId,
+          source: name,
+          title: name,
+          query: persistableQuery(src.query),
+        });
+        panelStore.replaceInFocused({
+          kind: 'chart',
+          chartId: `saved:${saved.id}`,
+          sourceId,
+          savedChartId: saved.id,
+          initialConfig: { ...config, title: name },
+        });
+      }
+    } catch (err) {
+      toast.addToast(`Couldn't save the chart: ${errorMessage(err)}`, 'error', 4000);
+    } finally {
+      saving = false;
+    }
   }
 
   function openSqlInEditor() {
@@ -428,6 +507,31 @@
             </svg>
           </button>
         {/if}
+        {#if canSave}
+          <button
+            class="icon-btn"
+            title={savedChart ? `Save changes to “${savedChart.name}”` : 'Save chart'}
+            aria-label={savedChart ? `Save changes to ${savedChart.name}` : 'Save chart'}
+            disabled={saving}
+            onclick={saveChart}
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" /><polyline
+                points="17 21 17 13 7 13 7 21"
+              /><polyline points="7 3 7 8 15 8" />
+            </svg>
+          </button>
+        {/if}
         {#if !compact}
           <button
             class="icon-btn"
@@ -476,6 +580,30 @@
         {/if}
       </div>
     </div>
+
+    {#if naming}
+      <form
+        class="save-form"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void confirmSave();
+        }}
+      >
+        <!-- svelte-ignore a11y_autofocus -->
+        <input
+          class="save-input"
+          bind:value={saveName}
+          placeholder="Chart name"
+          aria-label="Chart name"
+          autofocus
+          onkeydown={(e) => {
+            if (e.key === 'Escape') naming = false;
+          }}
+        />
+        <button class="export-btn" type="submit" disabled={!saveName.trim() || saving}>Save</button>
+        <button class="export-btn" type="button" onclick={() => (naming = false)}>Cancel</button>
+      </form>
+    {/if}
 
     {#if chartStore.refreshError(sourceData.sourceId)}
       <div class="refresh-error" role="alert">
@@ -629,6 +757,24 @@
 </div>
 
 <style>
+  .save-form {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-1);
+    padding: 0 var(--spacing-3) var(--spacing-2);
+  }
+
+  .save-input {
+    flex: 1;
+    min-width: 0;
+    padding: 3px var(--spacing-2);
+    font-size: var(--font-size-xs);
+    color: var(--color-text-primary);
+    background: var(--color-bg-input, var(--color-bg-primary));
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+  }
+
   .colors-row {
     display: flex;
     align-items: center;

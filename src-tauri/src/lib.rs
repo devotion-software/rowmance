@@ -490,6 +490,10 @@ pub fn run() {
             commands::import::import_sql_file,
             commands::import::import_sql_text,
             commands::dump::export_sql_dump,
+            commands::saved_charts::saved_charts_list,
+            commands::saved_charts::saved_charts_create,
+            commands::saved_charts::saved_charts_update,
+            commands::saved_charts::saved_charts_delete,
             // ERD
             commands::erd::erd_get_graph,
             // Themes

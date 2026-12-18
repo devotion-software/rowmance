@@ -1,5 +1,6 @@
 import type { PanelKind } from '$lib/types';
 import { useAiChat } from '$lib/stores/aiChat.svelte';
+import { useSavedCharts } from '$lib/stores/savedCharts.svelte';
 
 export function panelLabel(
   content: PanelKind,
@@ -40,6 +41,10 @@ export function panelLabel(
     case 'ai_chat':
       return useAiChat().getById(content.conversationId)?.title ?? 'AI Chat';
     case 'chart':
+      if (content.savedChartId) {
+        const saved = useSavedCharts().getById(content.savedChartId);
+        if (saved) return saved.name;
+      }
       return content.initialConfig?.title ? `${content.initialConfig.title} Chart` : 'Chart';
     case 'empty':
       return 'Empty';
