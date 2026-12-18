@@ -37,6 +37,10 @@
     top = cy;
     maxHeight = null;
 
+    // Where focus was before the menu opened, to return it there on close.
+    const returnFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
     const raf = requestAnimationFrame(() => {
       if (!menuEl) return;
       const { width, height } = menuEl.getBoundingClientRect();
@@ -65,8 +69,13 @@
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         if (!menuEl) return;
+        // Move within the menu that has focus: this one, or an open submenu
+        // (portaled outside it).
+        const active = document.activeElement as HTMLElement | null;
+        const inSubmenu = active?.closest<HTMLElement>('[data-ctx-submenu]');
+        const container = inSubmenu ?? menuEl;
         const items = Array.from(
-          menuEl.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)'),
+          container.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)'),
         );
         if (!items.length) return;
         const idx = items.indexOf(document.activeElement as HTMLElement);
@@ -87,6 +96,14 @@
       cancelAnimationFrame(raf);
       document.removeEventListener('mousedown', onMousedown, true);
       document.removeEventListener('keydown', onKeydown, true);
+      // Give focus back to where the menu was opened from, unless the chosen
+      // item moved it somewhere else (e.g. into a dialog it opened).
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if ((!active || active === document.body) && returnFocus?.isConnected) {
+          returnFocus.focus();
+        }
+      });
     };
   });
 </script>

@@ -1714,6 +1714,78 @@
     return result.size > 0 ? result : schemaDb;
   }
 
+  const TREE_ROW_SELECTOR = '.group-row, .conn-row, .db-row, .table-row';
+
+  /** The tree's rows in display order. */
+  function treeRows(): HTMLElement[] {
+    return treeScrollEl
+      ? [...treeScrollEl.querySelectorAll<HTMLElement>(TREE_ROW_SELECTOR)].filter(
+          (el) => el.offsetParent !== null,
+        )
+      : [];
+  }
+
+  function focusRow(el: HTMLElement | undefined): void {
+    if (!el) return;
+    el.focus();
+    el.scrollIntoView({ block: 'nearest' });
+  }
+
+  /**
+   * Arrow-key navigation over the tree's rows: Up/Down/Home/End move, Right
+   * expands (or steps into a row's first child), and Left collapses (or steps
+   * out to the parent row). The Menu key / Shift+F10 is handled app-wide.
+   * Returns whether the key was handled.
+   */
+  function handleTreeNavKey(e: KeyboardEvent): boolean {
+    const rows = treeRows();
+    if (rows.length === 0) return false;
+    const current = (e.target as HTMLElement).closest<HTMLElement>(TREE_ROW_SELECTOR);
+    const idx = current ? rows.indexOf(current) : -1;
+    const expanded = current?.getAttribute('aria-expanded');
+
+    switch (e.key) {
+      case 'ArrowDown':
+        focusRow(rows[Math.min(idx + 1, rows.length - 1)]);
+        break;
+      case 'ArrowUp':
+        focusRow(rows[idx <= 0 ? 0 : idx - 1]);
+        break;
+      case 'Home':
+        focusRow(rows[0]);
+        break;
+      case 'End':
+        focusRow(rows[rows.length - 1]);
+        break;
+      case 'ArrowRight':
+        if (!current) focusRow(rows[0]);
+        else if (expanded === 'false') current.click();
+        else if (expanded === 'true') focusRow(rows[idx + 1]);
+        else return false;
+        break;
+      case 'ArrowLeft': {
+        if (!current) return false;
+        if (expanded === 'true') {
+          current.click();
+          break;
+        }
+        // Step out to the nearest earlier row that contains this one.
+        for (let i = idx - 1; i >= 0; i--) {
+          const container = rows[i].parentElement;
+          if (rows[i].getAttribute('aria-expanded') === 'true' && container?.contains(current)) {
+            focusRow(rows[i]);
+            break;
+          }
+        }
+        break;
+      }
+      default:
+        return false;
+    }
+    e.preventDefault();
+    return true;
+  }
+
   function handleTreeKeydown(e: KeyboardEvent) {
     const target = e.target as HTMLElement;
     if (
@@ -1729,6 +1801,8 @@
       treeScrollEl?.focus();
       return;
     }
+
+    if (target !== filterInputEl && handleTreeNavKey(e)) return;
 
     if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && target !== filterInputEl) {
       filterQuery += e.key;
@@ -1976,6 +2050,7 @@
           <div class="group-section" data-group-drop-id={UNGROUPED_DROP_ID}>
             <button
               class="group-row"
+              aria-expanded={ungroupedOpen}
               class:group-row--drop-target={connDropTarget?.kind === 'group' &&
                 connDropTarget.groupId === null}
               onclick={() => {
@@ -2041,6 +2116,7 @@
     <div class="group-section" data-group-drop-id={group.id} oncontextmenu={(e) => showGrpCtx(e, group)}>
       <button
         class="group-row"
+        aria-expanded={isExpanded}
         class:group-row--drop-target={connDropTarget?.kind === 'group' &&
           connDropTarget.groupId === group.id}
         onclick={() => toggleGroup(group.id)}
@@ -2117,9 +2193,11 @@
       <div class="conn-drop-indicator" aria-hidden="true"></div>
     {/if}
     <!-- Main row -->
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="conn-row"
+      tabindex="0"
+      role="button"
+      aria-expanded={connected ? expanded : undefined}
       class:connected
       class:errored
       class:dragging={connIsDragging && connDragId === profile.id}
@@ -2131,7 +2209,9 @@
         connected ? toggleExpand(profile.id) : handleConnect(profile);
       }}
       onkeydown={(e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
           connected ? toggleExpand(profile.id) : handleConnect(profile);
         }
       }}
@@ -2310,6 +2390,7 @@
                 <button
                   class="db-row"
                   class:open={isInstExpanded}
+                  aria-expanded={isInstExpanded}
                   onclick={() => toggleInstanceDb(profile.id, instanceDb)}
                   oncontextmenu={(e) => showInstDbCtx(e, profile.id, instanceDb)}
                   aria-label="{isInstExpanded ? 'Collapse' : 'Expand'} {instanceDb}"
@@ -2337,6 +2418,7 @@
                       <button
                         class="db-row schema-row"
                         class:open={isSchemaExpanded}
+                        aria-expanded={isSchemaExpanded}
                         onclick={() => toggleSchema(profile.id, instanceDb, schema)}
                         oncontextmenu={(e) => showSchemaCtx(e, profile.id, instanceDb, schema)}
                         aria-label="{isSchemaExpanded ? 'Collapse' : 'Expand'} {schema}"
@@ -2397,6 +2479,7 @@
                 <button
                   class="db-row"
                   class:open={isDbNodeExpanded}
+                  aria-expanded={isDbNodeExpanded}
                   onclick={() => {
                     if (filterQuery) {
                       toggleFilterOverride(dbNodeKey);
@@ -2427,6 +2510,7 @@
                         <button
                           class="db-row schema-row"
                           class:open={isDbExpanded}
+                          aria-expanded={isDbExpanded}
                           onclick={() => toggleDatabase(profile.id, database)}
                           oncontextmenu={(e) => showDbCtx(e, profile.id, database)}
                           aria-label="{isDbExpanded ? 'Collapse' : 'Expand'} {database}"
@@ -2503,6 +2587,7 @@
                   <button
                     class="db-row"
                     class:open={isDbExpanded}
+                    aria-expanded={isDbExpanded}
                     onclick={() => toggleDatabase(profile.id, database)}
                     oncontextmenu={(e) => showDbCtx(e, profile.id, database)}
                     aria-label="{isDbExpanded ? 'Collapse' : 'Expand'} {database}"

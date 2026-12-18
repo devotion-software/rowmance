@@ -13,6 +13,7 @@
   import { useQueryEditorTables } from '$lib/stores/queryEditorTables.svelte';
   import { useTabGroups } from '$lib/stores/tabGroups.svelte';
   import SaveTabGroupDialog from './SaveTabGroupDialog.svelte';
+  import { installKeyboardContextMenu } from '$lib/utils/keyboardContextMenu';
   import SplitPanel from './SplitPanel.svelte';
   import RightSidebar from './RightSidebar.svelte';
   import StatusBar from './StatusBar.svelte';
@@ -407,6 +408,7 @@
   // ── Reopen tabs from last session ─────────────────────────────────────────
 
   onMount(() => startSessionPersistence());
+  onMount(() => installKeyboardContextMenu());
 
   $effect(() => {
     if (!settings.reopenTabsOnStartup) {

@@ -37,8 +37,10 @@
   });
 
   let pointerInside = $state(false);
+  /** Opened from the keyboard (→, Enter or Space on the trigger). */
+  let keyboardOpen = $state(false);
   let openDescendantCount = $state(0);
-  const open = $derived(pointerInside || openDescendantCount > 0);
+  const open = $derived(pointerInside || keyboardOpen || openDescendantCount > 0);
 
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
   let wasOpen = false;
@@ -84,8 +86,46 @@
     // popup (or between a popup and its own nested submenu) doesn't flicker.
     closeTimer = setTimeout(() => {
       pointerInside = false;
+      keyboardOpen = false;
       closeTimer = null;
     }, 150);
+  }
+
+  function openFromKeyboard(): void {
+    keyboardOpen = true;
+    positionSubmenu();
+    requestAnimationFrame(() =>
+      submenuEl?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus(),
+    );
+  }
+
+  function closeToTrigger(): void {
+    keyboardOpen = false;
+    pointerInside = false;
+    triggerEl?.focus();
+  }
+
+  function onTriggerKeydown(e: KeyboardEvent): void {
+    if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      openFromKeyboard();
+    }
+  }
+
+  function onSubmenuKeydown(e: KeyboardEvent): void {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeToTrigger();
+    }
+  }
+
+  /** Close a keyboard-opened submenu when focus moves back into the parent menu. */
+  function onSubmenuFocusout(e: FocusEvent): void {
+    const next = e.relatedTarget as Node | null;
+    const parentMenu = triggerEl?.closest('[role="menu"]');
+    if (next && parentMenu?.contains(next) && next !== triggerEl) keyboardOpen = false;
   }
 </script>
 
@@ -93,8 +133,12 @@
   bind:this={triggerEl}
   class="ctx-submenu-trigger"
   role="menuitem"
+  aria-haspopup="menu"
+  aria-expanded={open}
   onmouseenter={handleEnter}
   onmouseleave={handleLeave}
+  onclick={openFromKeyboard}
+  onkeydown={onTriggerKeydown}
 >
   <span>{label}</span>
   <span class="arrow">›</span>
@@ -111,6 +155,8 @@
     style:top="{top}px"
     onmouseenter={handleEnter}
     onmouseleave={handleLeave}
+    onkeydown={onSubmenuKeydown}
+    onfocusout={onSubmenuFocusout}
     use:portal
   >
     {@render children()}
