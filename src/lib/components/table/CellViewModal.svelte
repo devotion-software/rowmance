@@ -5,6 +5,7 @@
   import { untrack } from 'svelte';
   import Modal from '$lib/components/Modal.svelte';
   import { looksLikeJson } from '$lib/utils/jsonDiff';
+  import { htmlPreviewDocument } from '$lib/utils/htmlPreview';
 
   type CellValue = string | number | boolean | null;
 
@@ -12,10 +13,14 @@
     value: CellValue;
     colName: string;
     dataType: string;
+    /** Open showing the value rendered as HTML rather than as text. */
+    asHtml?: boolean;
     onClose: () => void;
   }
 
-  let { value, colName, dataType, onClose }: Props = $props();
+  let { value, colName, dataType, asHtml = false, onClose }: Props = $props();
+
+  let showHtml = $state(untrack(() => asHtml));
 
   const isJsonType = $derived(
     dataType.toLowerCase() === 'json' || dataType.toLowerCase() === 'jsonb',
@@ -69,7 +74,12 @@
 </script>
 
 <Modal zindex={500} label="View {colName}" onbackdropclick={onClose}>
-  <div class="modal-dialog" role="presentation" onkeydown={handleKeydown}>
+  <div
+    class="modal-dialog"
+    class:modal-dialog--html={showHtml}
+    role="presentation"
+    onkeydown={handleKeydown}
+  >
     <header class="modal-header">
       <span class="modal-title">{colName}</span>
       <span class="modal-type">{dataType}</span>
@@ -78,6 +88,15 @@
     <div class="modal-body">
       {#if value === null}
         <div class="null-display">NULL</div>
+      {:else if showHtml}
+        <!-- sandbox="": no scripts, forms, popups or navigation, and a unique origin. -->
+        <iframe
+          class="html-frame"
+          title="{colName} rendered as HTML"
+          sandbox=""
+          referrerpolicy="no-referrer"
+          srcdoc={htmlPreviewDocument(textValue)}
+        ></iframe>
       {:else}
         <pre class="modal-pre" class:invalid-json={hasInvalidJson}>{textValue}</pre>
       {/if}
@@ -91,7 +110,12 @@
         {/if}
       </div>
       <div class="modal-actions">
-        {#if showFormatJson}
+        {#if value !== null}
+          <button class="modal-btn" onclick={() => (showHtml = !showHtml)}>
+            {showHtml ? 'View as text' : 'View as HTML'}
+          </button>
+        {/if}
+        {#if showFormatJson && !showHtml}
           <button class="modal-btn btn-format-json" onclick={formatJson}>Format JSON</button>
         {/if}
         {#if value !== null}
@@ -116,6 +140,19 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+
+  .modal-dialog--html {
+    width: min(900px, calc(100vw - 48px));
+  }
+
+  .html-frame {
+    display: block;
+    width: 100%;
+    height: min(60vh, 600px);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: #fff;
   }
 
   .modal-header {

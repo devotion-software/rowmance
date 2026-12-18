@@ -856,6 +856,7 @@
     colName: string;
     value: CellValue;
     dataType: string;
+    asHtml?: boolean;
   }
   let viewModalTarget = $state<ViewTarget | null>(null);
 
@@ -2758,7 +2759,7 @@
     dismissContextMenu();
   }
 
-  function openViewModalFromContextMenu(): void {
+  function openViewModalFromContextMenu(asHtml = false): void {
     if (!contextMenu?.colName) return;
     const { row, rowKey, colName } = contextMenu;
     const originalColIndex = columns.findIndex((c) => c.name === colName);
@@ -2773,6 +2774,7 @@
       colName,
       value: currentValue,
       dataType: col.dataType,
+      asHtml,
     };
     dismissContextMenu();
   }
@@ -2908,7 +2910,7 @@
     dismissContextMenu();
   }
 
-  function openNewRowViewModalFromContextMenu(): void {
+  function openNewRowViewModalFromContextMenu(asHtml = false): void {
     if (!contextMenu?.colName) return;
     const { rowKey, colName } = contextMenu;
     const originalColIndex = columns.findIndex((c) => c.name === colName);
@@ -2918,7 +2920,7 @@
     }
     const currentValue = pendingChanges.get(rowKey)?.get(colName) ?? null;
     const col = columns[originalColIndex];
-    viewModalTarget = { colName, value: currentValue, dataType: col.dataType };
+    viewModalTarget = { colName, value: currentValue, dataType: col.dataType, asHtml };
     dismissContextMenu();
   }
 
@@ -4756,6 +4758,9 @@
             {/if}
             {#if contextMenu.colName && !contextMenuSnapshotIsMultiCell}
               <CtxItem onclick={() => openNewRowViewModalFromContextMenu()}>View in modal</CtxItem>
+              <CtxItem onclick={() => openNewRowViewModalFromContextMenu(true)}
+                >View as HTML</CtxItem
+              >
             {/if}
             <CtxSep />
           {/if}
@@ -4909,6 +4914,7 @@
           {/if}
           {#if contextMenu.colName && !contextMenuSnapshotIsMultiCell}
             <CtxItem onclick={() => openViewModalFromContextMenu()}>View in modal</CtxItem>
+            <CtxItem onclick={() => openViewModalFromContextMenu(true)}>View as HTML</CtxItem>
           {/if}
           <CtxSep />
         {/if}
@@ -5197,6 +5203,7 @@
     value={viewModalTarget.value}
     colName={viewModalTarget.colName}
     dataType={viewModalTarget.dataType}
+    asHtml={viewModalTarget.asHtml}
     onClose={() => {
       viewModalTarget = null;
     }}
