@@ -6,7 +6,9 @@
 /// by default) outside strings, quoted identifiers, comments and dollar-quoted
 /// bodies (`$$ … $$`, `$tag$ … $tag$`). Also understands `DELIMITER //` lines,
 /// `BEGIN … END` bodies of CREATE TRIGGER / PROCEDURE / FUNCTION / EVENT, and
-/// SQL Server's `GO` batch separator on a line of its own.
+/// SQL Server's `GO` batch separator on a line of its own, and Oracle's `/` on a
+/// line of its own (while one follows, a CREATE TRIGGER / PROCEDURE / FUNCTION
+/// runs up to it, so semicolons in its declarations don't end it).
 pub fn split_sql_statements(sql: &str) -> Vec<String> {
     const COMPOUND_OBJECTS: [&str; 5] = ["TRIGGER", "PROCEDURE", "PROC", "FUNCTION", "EVENT"];
     const END_IGNORED: [&str; 4] = ["IF", "LOOP", "WHILE", "REPEAT"];
@@ -42,6 +44,19 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
             k += 1;
         }
         chars[start..k].iter().collect::<String>().to_uppercase()
+    };
+
+    let is_compound = |head: &[String]| {
+        head.first().is_some_and(|w| w == "CREATE")
+            && head
+                .iter()
+                .skip(1)
+                .any(|w| COMPOUND_OBJECTS.contains(&w.as_str()))
+    };
+    // Whether a line holding only `/` comes after `pos`.
+    let slash_line_after = |pos: usize| -> bool {
+        let rest: String = chars[pos..].iter().collect();
+        rest.lines().any(|l| l.trim() == "/")
     };
 
     let mut statements: Vec<String> = Vec::new();
@@ -81,7 +96,8 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
                     }
                 }
             }
-            if upper.trim_end() == "GO" {
+            let bare = upper.trim_end();
+            if bare == "GO" || bare.trim_start() == "/" {
                 push(&mut statements, seg_start, i);
                 i = end;
                 seg_start = i;
@@ -153,11 +169,7 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
             if head.len() < 8 {
                 head.push(word.clone());
             }
-            let compound = head.first().is_some_and(|w| w == "CREATE")
-                && head
-                    .iter()
-                    .skip(1)
-                    .any(|w| COMPOUND_OBJECTS.contains(&w.as_str()));
+            let compound = is_compound(&head);
             if word == "BEGIN" && compound {
                 if !BEGIN_NOT_BLOCK.contains(&next_word(j).as_str()) {
                     depth += 1;
@@ -170,10 +182,11 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
             i = j;
             continue;
         }
-        // Statement delimiter
+        // Statement delimiter (not inside a routine that a later `/` line ends)
         if depth == 0
             && i + delimiter.len() <= len
             && chars[i..i + delimiter.len()] == delimiter[..]
+            && !(is_compound(&head) && slash_line_after(i))
         {
             push(&mut statements, seg_start, i);
             i += delimiter.len();
@@ -211,6 +224,16 @@ mod tests {
                 "CALL p()"
             ]
         );
+    }
+
+    #[test]
+    fn oracle_slash_blocks() {
+        let sql = "CREATE OR REPLACE PROCEDURE p IS\n  v NUMBER;\nBEGIN\n  v := 1;\nEND;\n/\nSELECT 1 FROM dual;";
+        let stmts = split_sql_statements(sql);
+        assert_eq!(stmts.len(), 2);
+        assert!(stmts[0].starts_with("CREATE OR REPLACE PROCEDURE"));
+        assert!(stmts[0].ends_with("END;"));
+        assert_eq!(stmts[1], "SELECT 1 FROM dual");
     }
 
     #[test]

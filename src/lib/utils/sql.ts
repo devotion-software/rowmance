@@ -32,7 +32,10 @@ function isIdentChar(c: string | undefined): boolean {
  *   delimiter and are not statements themselves;
  * - `BEGIN … END` bodies of CREATE TRIGGER / PROCEDURE / FUNCTION / EVENT,
  *   whose inner semicolons don't end the statement;
- * - SQL Server's `GO` batch separator on a line of its own.
+ * - SQL Server's `GO` batch separator on a line of its own;
+ * - Oracle's `/` on a line of its own, which ends a PL/SQL block: while one
+ *   follows, a CREATE TRIGGER / PROCEDURE / FUNCTION runs up to it, so
+ *   semicolons in its declarations don't end it.
  *
  * Mirrored in `src-tauri/src/lib_sql.rs`; keep the two in step.
  */
@@ -64,6 +67,7 @@ export function statementSegments(sql: string): StatementSegment[] {
     while (k >= 0 && (sql[k] === ' ' || sql[k] === '\t')) k--;
     return k < 0 || sql[k] === '\n';
   };
+  const slashLineAfter = (pos: number) => /^[ \t]*\/[ \t]*\r?$/m.test(sql.slice(pos));
   const lineEnd = (pos: number) => {
     const nl = sql.indexOf('\n', pos);
     return nl === -1 ? sql.length : nl;
@@ -84,7 +88,7 @@ export function statementSegments(sql: string): StatementSegment[] {
         reset(i);
         continue;
       }
-      if (/^GO[ \t]*\r?$/i.test(line)) {
+      if (/^(GO|\/)[ \t]*\r?$/i.test(line)) {
         push(i);
         i = end;
         reset(i);
@@ -143,8 +147,8 @@ export function statementSegments(sql: string): StatementSegment[] {
       i = j;
       continue;
     }
-    // Statement delimiter
-    if (depth === 0 && sql.startsWith(delimiter, i)) {
+    // Statement delimiter (not inside a routine that a later `/` line ends)
+    if (depth === 0 && sql.startsWith(delimiter, i) && !(isCompound() && slashLineAfter(i))) {
       push(i);
       i += delimiter.length;
       reset(i);

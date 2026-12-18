@@ -52,6 +52,8 @@
   import CtxItem from '$lib/components/ui/CtxItem.svelte';
   import CtxSep from '$lib/components/ui/CtxSep.svelte';
   import CtxSubmenuItem from '$lib/components/ui/CtxSubmenuItem.svelte';
+  import DbObjectsTree from './DbObjectsTree.svelte';
+  import { createTemplate, objectFamily, viewEditScript } from '$lib/utils/dbObjects';
   import type { ConnectionProfile, ConnectionGroup, TableInfo } from '$lib/types';
   import { qi, tableRef as dialectTableRef } from '$lib/utils/dialect';
   import { buildStarterQuery } from '$lib/utils/starterQuery';
@@ -1391,6 +1393,40 @@
     dbCtx = null;
   }
 
+  /** Open a query editor with a template for a new view in `database`. */
+  function newViewEditor(connectionId: string, database: string, editorDatabase = database) {
+    const profile = connectionStore.getById(connectionId);
+    const family = objectFamily(profile?.dbType);
+    if (!profile || !family) return;
+    panelStore.openInFocused({
+      kind: 'query_editor',
+      connectionId,
+      database: editorDatabase,
+      initialSql: createTemplate(family, 'view', database, profile.dialectInfo),
+    });
+  }
+
+  /** Open the view in the table menu as an editable CREATE OR REPLACE script. */
+  async function ctxEditViewDefinition() {
+    if (!tableCtx) return;
+    const { connectionId, database, table } = tableCtx;
+    tableCtx = null;
+    const profile = connectionStore.getById(connectionId);
+    const family = objectFamily(profile?.dbType);
+    if (!profile || !family) return;
+    try {
+      const ddl = await schemaApi.getDdl(connectionId, database, table.name);
+      panelStore.openInFocused({
+        kind: 'query_editor',
+        connectionId,
+        database,
+        initialSql: viewEditScript(family, database, table.name, ddl, profile.dialectInfo),
+      });
+    } catch (err) {
+      errorModal = { title: "Couldn't Read View", message: errorMessage(err) };
+    }
+  }
+
   function ctxDropTable() {
     if (!tableCtx) return;
     const { connectionId, database, table } = tableCtx;
@@ -1398,13 +1434,17 @@
     tableCtx = null;
     if (!profile || profile.readOnly) return;
     const d = profile.dialectInfo;
+    const isView = table.tableType === 'view';
+    const keyword = isView ? 'VIEW' : 'TABLE';
     const sql = d.usesSchema
-      ? `DROP TABLE ${qi(database, d)}.${qi(table.name, d)}`
-      : `DROP TABLE ${qi(table.name, d)}`;
+      ? `DROP ${keyword} ${qi(database, d)}.${qi(table.name, d)}`
+      : `DROP ${keyword} ${qi(table.name, d)}`;
     confirmState = {
-      title: 'Drop Table',
-      message: `Drop table "${table.name}"? This will permanently delete the table and all its data. This cannot be undone.`,
-      confirmText: 'Drop Table',
+      title: isView ? 'Drop View' : 'Drop Table',
+      message: isView
+        ? `Drop view "${table.name}"? The data in its tables is not affected. This cannot be undone.`
+        : `Drop table "${table.name}"? This will permanently delete the table and all its data. This cannot be undone.`,
+      confirmText: isView ? 'Drop View' : 'Drop Table',
       requireTypedText: settingsStore.settings.confirmDestructiveActionsWithTypedName
         ? profile.name
         : undefined,
@@ -2463,6 +2503,21 @@
                           {/each}
                         </div>
                       {/if}
+                      {#if isSchemaExpanded && objectFamily(profile.dbType) && profile.dialectInfo}
+                        {#key schemaTables}
+                          <div class="table-list">
+                            <DbObjectsTree
+                              connectionId={profile.id}
+                              family={objectFamily(profile.dbType)!}
+                              {schema}
+                              {instanceDb}
+                              dialect={profile.dialectInfo}
+                              readOnly={profile.readOnly}
+                              filter={filterQuery.toLowerCase()}
+                            />
+                          </div>
+                        {/key}
+                      {/if}
                     </div>
                   {/each}
                 {/if}
@@ -2569,6 +2624,20 @@
                             {/each}
                           </div>
                         {/if}
+                        {#if isDbExpanded && objectFamily(profile.dbType) && profile.dialectInfo}
+                          {#key tables}
+                            <div class="table-list">
+                              <DbObjectsTree
+                                connectionId={profile.id}
+                                family={objectFamily(profile.dbType)!}
+                                schema={database}
+                                dialect={profile.dialectInfo}
+                                readOnly={profile.readOnly}
+                                filter={filterQuery.toLowerCase()}
+                              />
+                            </div>
+                          {/key}
+                        {/if}
                       </div>
                     {/each}
                   </div>
@@ -2643,6 +2712,20 @@
                       {/each}
                     </div>
                   {/if}
+                  {#if isDbExpanded && objectFamily(profile.dbType) && profile.dialectInfo}
+                    {#key tables}
+                      <div class="table-list">
+                        <DbObjectsTree
+                          connectionId={profile.id}
+                          family={objectFamily(profile.dbType)!}
+                          schema={database}
+                          dialect={profile.dialectInfo}
+                          readOnly={profile.readOnly}
+                          filter={filterQuery.toLowerCase()}
+                        />
+                      </div>
+                    {/key}
+                  {/if}
                 </div>
               {/each}
             {/if}
@@ -2686,6 +2769,9 @@
     <CtxItem onclick={ctxOpenTableCopy}>Open Copy</CtxItem>
     <CtxItem onclick={ctxNewQueryOnTable}>New Query Editor</CtxItem>
     <CtxItem onclick={ctxViewDdl}>View DDL</CtxItem>
+    {#if tableCtx.table.tableType === 'view' && !tableCtxProfile?.readOnly && objectFamily(tableCtxProfile?.dbType)}
+      <CtxItem onclick={ctxEditViewDefinition}>Edit View Definition</CtxItem>
+    {/if}
     <CtxItem onclick={ctxCopyName}>Copy Name</CtxItem>
     {@const aiLevel = effectiveAiContextLevel(settingsStore.settings, tableCtx.connectionId)}
     {#if settingsStore.settings.aiProvider !== 'none' && aiLevel !== 'none'}
@@ -2717,7 +2803,9 @@
     <CtxItem onclick={ctxGenerateSqlDelete}>Delete Rows</CtxItem>
     {#if !tableCtxProfile?.readOnly}
       <CtxSep />
-      <CtxItem danger onclick={ctxDropTable}>Drop Table</CtxItem>
+      <CtxItem danger onclick={ctxDropTable}
+        >{tableCtx.table.tableType === 'view' ? 'Drop View' : 'Drop Table'}</CtxItem
+      >
     {/if}
   </ContextMenu>
 {/if}
@@ -2727,6 +2815,16 @@
   <ContextMenu x={dbCtx.x} y={dbCtx.y} open={true} onclose={closeAllCtx}>
     {#if !dbCtxProfile?.readOnly}
       <CtxItem onclick={ctxNewTable}>New Table</CtxItem>
+      {#if objectFamily(dbCtxProfile?.dbType)}
+        <CtxItem
+          onclick={() => {
+            if (!dbCtx) return;
+            const { connectionId, database } = dbCtx;
+            dbCtx = null;
+            newViewEditor(connectionId, database);
+          }}>New View</CtxItem
+        >
+      {/if}
       <CtxSep />
     {/if}
     <CtxItem
@@ -2792,6 +2890,14 @@
   <ContextMenu x={schemaCtx.x} y={schemaCtx.y} open={true} onclose={closeAllCtx}>
     {#if !schemaProfile?.readOnly}
       <CtxItem onclick={ctxNewTableInSchema}>New Table</CtxItem>
+      <CtxItem
+        onclick={() => {
+          if (!schemaCtx) return;
+          const { connectionId, schema, instanceDb } = schemaCtx;
+          schemaCtx = null;
+          newViewEditor(connectionId, schema, instanceDb);
+        }}>New View</CtxItem
+      >
       <CtxSep />
     {/if}
     <CtxItem onclick={ctxNewQueryEditorForSchema}>New Query Editor</CtxItem>

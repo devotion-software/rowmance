@@ -243,6 +243,20 @@ SELECT 1`;
     ]);
   });
 
+  it('runs an Oracle block up to its / line', () => {
+    const sql = `CREATE OR REPLACE PROCEDURE p IS
+  v NUMBER;
+BEGIN
+  v := 1;
+END;
+/
+SELECT 1 FROM dual;`;
+    const out = splitStatements(sql);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatch(/^CREATE OR REPLACE PROCEDURE[\s\S]*END;$/);
+    expect(out[1]).toBe('SELECT 1 FROM dual');
+  });
+
   it('finds a routine under the cursor', () => {
     const sql = 'SELECT 0;\nCREATE TRIGGER t AFTER INSERT ON a FOR EACH ROW BEGIN SELECT 1; END;';
     expect(statementAtCursor(sql, sql.indexOf('SELECT 1'))).toMatch(/^CREATE TRIGGER.*END$/);
