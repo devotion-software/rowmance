@@ -299,7 +299,14 @@
           `Describe the table "${source.tableName}".`,
         );
       } else if (source.mode === 'summarise') {
-        const answer = await summariseResult(req.config, source.sql, source.columns, source.rows);
+        const answer = await summariseResult(
+          req.config,
+          source.sql,
+          source.columns,
+          source.rows,
+          source.connectionId,
+          source.database ?? null,
+        );
         await persistFirstExchange(
           update,
           req,

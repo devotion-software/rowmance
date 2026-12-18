@@ -9,6 +9,7 @@
 </script>
 
 <script lang="ts">
+  import { parseAiTableKey } from '$lib/ai/tableAccess';
   import { onMount, tick } from 'svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
   import { useTags } from '$lib/stores/tags.svelte';
@@ -67,6 +68,19 @@
       .filter((p) => !p.unsaved && !(p.id in (settings.aiContextLevelOverrides ?? {})))
       .map((p) => ({ value: p.id, label: p.name })),
   );
+
+  /** Tables with an AI limit, for the list in Settings › AI. */
+  const aiLimitedTables = $derived.by(() =>
+    Object.entries(settings.aiTableAccess ?? {})
+      .map(([key, access]) => ({ key, access, ref: parseAiTableKey(key) }))
+      .filter((t) => t.ref !== null),
+  );
+
+  function removeAiTableLimit(key: string) {
+    const next = { ...(settings.aiTableAccess ?? {}) };
+    delete next[key];
+    update('aiTableAccess', next);
+  }
 
   /** Set (or with null, remove) a connection's AI context level override. */
   function setContextOverride(connectionId: string, level: AiContextLevel | null) {
@@ -142,6 +156,7 @@
       'aiContextLevel',
       'aiDataSampleRows',
       'aiContextLevelOverrides',
+      'aiTableAccess',
       'aiWarnNoContext',
       'aiWarnCheckQueries',
     ],
@@ -1791,6 +1806,35 @@
                 />
               </div>
             {/if}
+          </div>
+
+          <div class="setting-row setting-row--stacked">
+            <div class="setting-label">
+              <span class="label-text">Tables Hidden From AI</span>
+              <span class="label-hint"
+                >Right-click a table in the sidebar › AI Access to hide it, or just its data, from
+                the AI</span
+              >
+            </div>
+            {#each aiLimitedTables as t (t.key)}
+              <div class="override-row">
+                <span class="override-name"
+                  >{connectionsStore.getById(t.ref!.connectionId)?.name ?? 'Deleted connection'} ·
+                  {t.ref!.database}.{t.ref!.table}</span
+                >
+                <span class="override-name"
+                  >{t.access === 'hidden' ? 'Hidden' : 'Structure only, no data'}</span
+                >
+                <button
+                  class="override-remove"
+                  onclick={() => removeAiTableLimit(t.key)}
+                  aria-label="Remove limit"
+                  title="Let the AI see this table">×</button
+                >
+              </div>
+            {:else}
+              <span class="label-hint">No tables are hidden.</span>
+            {/each}
           </div>
 
           {#if settings.aiContextLevel === 'structure_and_data' || Object.values(settings.aiContextLevelOverrides ?? {}).includes('structure_and_data')}

@@ -3,6 +3,8 @@ import type { AiProvider, AiContextLevel, AiChatMode, DialectInfo } from '$lib/t
 import * as schemaApi from '$lib/tauri/schema';
 import { executeQuery } from '$lib/tauri/query';
 import { tableRef } from '$lib/utils/dialect';
+import { useSettings } from '$lib/stores/settings.svelte';
+import { aiTableAccess, tablesWithBlockedData } from './tableAccess';
 
 export interface AiConfig {
   provider: AiProvider;
@@ -26,8 +28,15 @@ export async function buildSchemaContext(
   dataSampleRows: number,
   dialectInfo: DialectInfo,
 ): Promise<string> {
-  const tables = await schemaApi.listTables(connectionId, database);
-  const allColumns = await schemaApi.listAllColumns(connectionId, database);
+  const settings = useSettings().settings;
+  const accessOf = (table: string) => aiTableAccess(settings, connectionId, database, table);
+  // Tables hidden from the AI are left out entirely, including FKs pointing at them.
+  const allTables = await schemaApi.listTables(connectionId, database);
+  const hidden = new Set(allTables.filter((t) => accessOf(t.name) === 'hidden').map((t) => t.name));
+  const tables = allTables.filter((t) => !hidden.has(t.name));
+  const allColumns = (await schemaApi.listAllColumns(connectionId, database)).filter(
+    (c) => !hidden.has(c.tableName),
+  );
 
   // Group columns by table
   const columnsByTable = new Map<string, typeof allColumns>();
@@ -66,7 +75,7 @@ export async function buildSchemaContext(
       })
       .join('\n');
 
-    const fks = fksByTable.get(table.name) ?? [];
+    const fks = (fksByTable.get(table.name) ?? []).filter((fk) => !hidden.has(fk.referencedTable));
     const fkLines = fks
       .map(
         (fk) =>
@@ -79,7 +88,7 @@ export async function buildSchemaContext(
 
   if (contextLevel === 'structure_and_data' && dataSampleRows > 0) {
     context += '\nSample data:\n';
-    for (const table of tables.slice(0, 20)) {
+    for (const table of tables.filter((t) => accessOf(t.name) === null).slice(0, 20)) {
       try {
         const tblRef = tableRef(database, table.name, dialectInfo);
         const result = await executeQuery(
@@ -576,6 +585,11 @@ export async function describeTable(
   dialectInfo: DialectInfo,
 ): Promise<string> {
   if (config.provider === 'none') throw new Error('No AI provider configured');
+  if (aiTableAccess(useSettings().settings, connectionId, database, tableName) === 'hidden') {
+    throw new Error(
+      `"${tableName}" is hidden from the AI (change this from its right-click menu).`,
+    );
+  }
 
   let schemaContext = '';
   if (config.contextLevel !== 'none' && database) {
@@ -599,8 +613,16 @@ export async function summariseResult(
   sql: string,
   columns: string[],
   rows: (string | number | boolean | null)[][],
+  connectionId: string,
+  database: string | null,
 ): Promise<string> {
   if (config.provider === 'none') throw new Error('No AI provider configured');
+  const blocked = tablesWithBlockedData(useSettings().settings, connectionId, database, sql);
+  if (blocked.length > 0) {
+    throw new Error(
+      `The AI isn't allowed to see data from ${blocked.map((t) => `"${t}"`).join(', ')}, so these results can't be summarised.`,
+    );
+  }
 
   const header = columns.join(' | ');
   const dataRows = rows

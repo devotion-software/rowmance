@@ -567,6 +567,8 @@ export interface SplitChild {
 
 export type AiProvider = 'none' | 'claude' | 'openai' | 'gemini' | 'ollama' | 'custom';
 export type AiContextLevel = 'none' | 'structure' | 'structure_and_data';
+/** A per-table limit on what the AI sees: nothing at all, or the structure but no rows. */
+export type AiTableAccess = 'hidden' | 'no_data';
 
 export type AiChatMode = 'generate' | 'explain' | 'describe' | 'summarise' | 'chat';
 
@@ -667,6 +669,8 @@ export interface AppSettings {
   aiDataSampleRows: number;
   /** Per-connection context level, overriding aiContextLevel. Keyed by connection id. */
   aiContextLevelOverrides: Record<string, AiContextLevel>;
+  /** Per-table AI limits, keyed by `connectionId|database|table`. */
+  aiTableAccess: Record<string, AiTableAccess>;
   /** Show a warning in the AI panel when the context level is 'none'. */
   aiWarnNoContext: boolean;
   /** Remind the user to review AI-generated SQL before running it. */
@@ -751,6 +755,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aiContextLevel: 'none',
   aiDataSampleRows: 3,
   aiContextLevelOverrides: {},
+  aiTableAccess: {},
   aiWarnNoContext: true,
   aiWarnCheckQueries: true,
   softDeleteHighlight: true,

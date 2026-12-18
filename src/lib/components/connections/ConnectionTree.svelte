@@ -39,6 +39,9 @@
   import ExportConnectionsDialog from './ExportConnectionsDialog.svelte';
   import CopyVirtualRelationsDialog from './CopyVirtualRelationsDialog.svelte';
   import { useVirtualRelations } from '$lib/stores/virtualRelations.svelte';
+  import { effectiveAiContextLevel } from '$lib/ai/contextLevel';
+  import { aiTableAccess, withAiTableAccess } from '$lib/ai/tableAccess';
+  import type { AiTableAccess } from '$lib/types';
   import ImportCommandsDialog from './ImportCommandsDialog.svelte';
   import { importConnectionFiles } from '$lib/utils/importConnectionFiles';
   import type { ImportedConnectionCommands } from '$lib/tauri/connections';
@@ -668,6 +671,17 @@
   let showExportDialog = $state(false);
   let copyVrSource = $state<ConnectionProfile | null>(null);
   const vrStore = useVirtualRelations();
+
+  /** Set what the AI may see of the table in the open table context menu. */
+  function ctxSetAiAccess(access: AiTableAccess | null): void {
+    if (!tableCtx) return;
+    const { connectionId, database, table } = tableCtx;
+    tableCtx = null;
+    void settingsStore.set(
+      'aiTableAccess',
+      withAiTableAccess(settingsStore.settings, connectionId, database, table.name, access),
+    );
+  }
 
   /** Whether the connection has any virtual relations to copy. */
   function hasVirtualRelations(connectionId: string): boolean {
@@ -2588,6 +2602,28 @@
     <CtxItem onclick={ctxNewQueryOnTable}>New Query Editor</CtxItem>
     <CtxItem onclick={ctxViewDdl}>View DDL</CtxItem>
     <CtxItem onclick={ctxCopyName}>Copy Name</CtxItem>
+    {@const aiLevel = effectiveAiContextLevel(settingsStore.settings, tableCtx.connectionId)}
+    {#if settingsStore.settings.aiProvider !== 'none' && aiLevel !== 'none'}
+      {@const access = aiTableAccess(
+        settingsStore.settings,
+        tableCtx.connectionId,
+        tableCtx.database,
+        tableCtx.table.name,
+      )}
+      <CtxSubmenuItem label="AI Access">
+        <CtxItem onclick={() => ctxSetAiAccess(null)}
+          ><span class="ctx-check">{access === null ? '✓' : ''}</span>AI can see this table</CtxItem
+        >
+        {#if aiLevel === 'structure_and_data' || access === 'no_data'}
+          <CtxItem onclick={() => ctxSetAiAccess('no_data')}
+            ><span class="ctx-check">{access === 'no_data' ? '✓' : ''}</span>Never send its data</CtxItem
+          >
+        {/if}
+        <CtxItem onclick={() => ctxSetAiAccess('hidden')}
+          ><span class="ctx-check">{access === 'hidden' ? '✓' : ''}</span>Hide it from the AI</CtxItem
+        >
+      </CtxSubmenuItem>
+    {/if}
     <CtxSep />
     <CtxItem onclick={ctxGenerateSqlSelectAll}>Select All Rows</CtxItem>
     <CtxItem onclick={ctxGenerateSqlSelectFirst}>Select First N Rows</CtxItem>
@@ -3847,6 +3883,12 @@
     background: var(--color-bg-hover);
     color: var(--color-text-primary);
   }
+  .ctx-check {
+    display: inline-block;
+    width: 16px;
+    color: var(--color-accent);
+  }
+
   .table-row.active {
     background: var(--color-accent-subtle);
     color: var(--color-accent);
