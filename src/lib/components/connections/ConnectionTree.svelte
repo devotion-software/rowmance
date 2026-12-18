@@ -37,6 +37,8 @@
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import ExportConnectionsDialog from './ExportConnectionsDialog.svelte';
+  import CopyVirtualRelationsDialog from './CopyVirtualRelationsDialog.svelte';
+  import { useVirtualRelations } from '$lib/stores/virtualRelations.svelte';
   import ImportCommandsDialog from './ImportCommandsDialog.svelte';
   import { importConnectionFiles } from '$lib/utils/importConnectionFiles';
   import type { ImportedConnectionCommands } from '$lib/tauri/connections';
@@ -664,6 +666,17 @@
   // ── Import / Export ───────────────────────────────────────────────────────
 
   let showExportDialog = $state(false);
+  let copyVrSource = $state<ConnectionProfile | null>(null);
+  const vrStore = useVirtualRelations();
+
+  /** Whether the connection has any virtual relations to copy. */
+  function hasVirtualRelations(connectionId: string): boolean {
+    return (
+      vrStore.relations.some(
+        (r) => r.from.connectionId === connectionId || r.to.connectionId === connectionId,
+      ) || vrStore.polymorphicRelations.some((r) => r.connectionId === connectionId)
+    );
+  }
   let exportSingleId = $state<string | null>(null);
   let exportPreselectIds = $state<string[] | null>(null);
 
@@ -2869,6 +2882,16 @@
         }}>Export Connection…</CtxItem
       >
     {/if}
+    {#if hasVirtualRelations(connCtx.profile.id)}
+      <CtxItem
+        onclick={() => {
+          if (connCtx) {
+            copyVrSource = connCtx.profile;
+            connCtx = null;
+          }
+        }}>Copy Virtual Relations To…</CtxItem
+      >
+    {/if}
     <CtxSep />
     <CtxItem
       onclick={() => {
@@ -3354,6 +3377,18 @@
     commands={importCommandsPrompt.commands}
     onconfirm={(importCommands) => answerImportCommands(importCommands)}
     oncancel={() => answerImportCommands(null)}
+  />
+{/if}
+
+{#if copyVrSource}
+  <CopyVirtualRelationsDialog
+    source={copyVrSource}
+    onclose={() => (copyVrSource = null)}
+    onsuccess={(copied, skipped) => {
+      copyVrSource = null;
+      const msg = `Copied ${copied} virtual relation${copied !== 1 ? 's' : ''}`;
+      toast.addToast(skipped > 0 ? `${msg} (${skipped} already existed)` : msg, 'success');
+    }}
   />
 {/if}
 
