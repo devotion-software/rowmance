@@ -40,6 +40,7 @@
   import CloseIcon from '$lib/components/icons/CloseIcon.svelte';
   import ChevronIcon from '$lib/components/icons/ChevronIcon.svelte';
   import { BUILTIN_DATABASES, BUILTIN_TABLE_PATTERNS } from '$lib/utils/system-items';
+  import { effectivePalette } from '$lib/charts/chartConfig';
 
   type Section =
     | 'general'
@@ -89,6 +90,14 @@
     else delete next[connectionId];
     update('aiContextLevelOverrides', next);
   }
+  const chartPalette = $derived.by(() => effectivePalette(null, settings.chartPalette));
+
+  function setChartColor(i: number, value: string) {
+    const next = [...chartPalette];
+    next[i] = value;
+    update('chartPalette', next);
+  }
+
   let newTagName = $state('');
   let newTagColor = $state('#4f46e5');
 
@@ -137,6 +146,7 @@
       'maxVerticalSplits',
       'rightSidebarPanelOrder',
       'rightSidebarHiddenPanels',
+      'chartPalette',
     ],
     tabs: [
       'openItemsLocation',
@@ -1443,6 +1453,33 @@
         </div>
       </div>
 
+      <h3 class="subsection-title">Chart Colours</h3>
+      <div class="setting-group">
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="label-text">Series Colours</span>
+            <span class="label-hint"
+              >Colours charts use, in order. A chart can still pick its own.</span
+            >
+          </div>
+          <div class="chart-swatches">
+            {#each chartPalette as color, i (i)}
+              <label class="chart-swatch" style:background={color} title="Colour {i + 1}">
+                <input
+                  type="color"
+                  aria-label="Chart colour {i + 1}"
+                  value={color}
+                  onchange={(e) => setChartColor(i, (e.currentTarget as HTMLInputElement).value)}
+                />
+              </label>
+            {/each}
+            {#if (settings.chartPalette ?? []).length > 0}
+              <button class="action-btn" onclick={() => update('chartPalette', [])}>Reset</button>
+            {/if}
+          </div>
+        </div>
+      </div>
+
       {#if isCustomTheme}
         {#key settings.theme}
           <div
@@ -2003,6 +2040,38 @@
 {/if}
 
 <style>
+  .chart-swatches {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    max-width: 260px;
+    justify-content: flex-end;
+  }
+
+  .chart-swatch {
+    position: relative;
+    width: 18px;
+    height: 18px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--color-border-strong);
+    cursor: pointer;
+  }
+
+  .chart-swatch:focus-within {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
+  }
+
+  .chart-swatch input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+  }
+
   .settings-page {
     display: flex;
     height: 100%;

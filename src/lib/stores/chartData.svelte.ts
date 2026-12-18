@@ -41,6 +41,8 @@ export interface ChartConfig {
   sizeColumn: string;
   useSelectedOnly: boolean;
   bins: number;
+  /** The chart's own colours; unset entries use the palette from Settings. */
+  colors?: string[];
 }
 
 /** Oldest sources are dropped beyond this, so row data doesn't pile up. */

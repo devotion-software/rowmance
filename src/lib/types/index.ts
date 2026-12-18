@@ -557,6 +557,7 @@ export type PanelKind =
         sizeColumn: string;
         useSelectedOnly: boolean;
         bins: number;
+        colors?: string[];
       };
     }
   | { kind: 'empty' };
@@ -701,6 +702,8 @@ export interface AppSettings {
   softDeleteConditions: SoftDeleteCondition[];
   /** Poll interval (ms) used by Live mode in the table browser. */
   tableLivePollIntervalMs: number;
+  /** Colours charts use for their series, in order. Empty means the built-in palette. */
+  chartPalette: string[];
   /** Poll interval (ms) used by Live mode in the query editor. */
   queryLivePollIntervalMs: number;
   /** Whether the sidebar show/hide toggle buttons are shown next to the status bar. */
@@ -800,6 +803,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     { column: 'status', type: 'equals', value: 'deleted' },
   ],
   tableLivePollIntervalMs: 5000,
+  chartPalette: [],
   queryLivePollIntervalMs: 5000,
   sidebarToggleButtonsVisible: true,
   statusBarVisible: true,
