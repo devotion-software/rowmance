@@ -8,8 +8,12 @@
     DashboardWidget,
     DashboardVariable,
     WidgetDisplayType,
+    WidgetChartSettings,
     SingleValueFormat,
   } from '$lib/types';
+  import * as queryApi from '$lib/tauri/query';
+  import { CHART_TYPES } from '$lib/charts/chartConfig';
+  import { isMutatingStatement } from '$lib/utils/sql';
   import { useConnections } from '$lib/stores/connections.svelte';
   import { useShortcuts } from '$lib/stores/shortcuts.svelte';
   import * as schemaApi from '$lib/tauri/schema';
@@ -218,6 +222,61 @@
     };
   });
 
+  // ── Chart settings ───────────────────────────────────────────────────────
+
+  const BLANK_CHART: WidgetChartSettings = {
+    chartType: 'bar-vertical',
+    xColumn: '',
+    yColumn: '',
+    y2Column: '',
+    colorColumn: '',
+    sizeColumn: '',
+    bins: 20,
+  };
+  let chart = $state<WidgetChartSettings>(untrack(() => ({ ...BLANK_CHART, ...widget?.chart })));
+  let chartColumns = $state<string[]>([]);
+  let chartColumnsError = $state('');
+  let chartColumnsLoading = $state(false);
+
+  const chartNeedsX = $derived(chart.chartType !== 'histogram');
+  const chartNeedsY2 = $derived(chart.chartType === 'dual-axis');
+  const chartNeedsGroup = $derived(
+    ['stacked-bar', 'grouped-bar', 'heatmap', 'box-plot'].includes(chart.chartType),
+  );
+  const chartNeedsSize = $derived(chart.chartType === 'bubble');
+  const canLoadChartColumns = $derived(
+    !!connectionId &&
+      connectionsStore.isActive(connectionId) &&
+      !!sql.trim() &&
+      !sql.includes('{{') &&
+      !isMutatingStatement(sql),
+  );
+
+  function columnOptions(current: string, empty: string) {
+    const names =
+      chartColumns.includes(current) || !current ? chartColumns : [current, ...chartColumns];
+    return [{ value: '', label: empty }, ...names.map((n) => ({ value: n, label: n }))];
+  }
+
+  /** Run the widget's query for one row to list its columns. */
+  async function loadChartColumns() {
+    if (!canLoadChartColumns || chartColumnsLoading) return;
+    chartColumnsLoading = true;
+    chartColumnsError = '';
+    try {
+      const r = await queryApi.executeQuery(connectionId, sql, 0, 1, database || null);
+      if (r.error) {
+        chartColumnsError = r.error;
+      } else {
+        chartColumns = r.columns.map((c) => c.name);
+      }
+    } catch (e) {
+      chartColumnsError = errorMessage(e);
+    } finally {
+      chartColumnsLoading = false;
+    }
+  }
+
   // ── Query Builder state ───────────────────────────────────────────────────
 
   let showQueryBuilder = $state(false);
@@ -263,6 +322,7 @@
       database: database || null,
       sql,
       displayType,
+      chart: displayType === 'chart' ? { ...chart } : undefined,
       singleValueFormat: displayType === 'count' ? singleValueFormat : undefined,
       singleValueCurrency:
         displayType === 'count' && singleValueFormat === 'currency'
@@ -324,6 +384,7 @@
     { value: 'table', label: 'Table' },
     { value: 'bar_chart', label: 'Bar Chart' },
     { value: 'line_chart', label: 'Line Chart' },
+    { value: 'chart', label: 'Chart' },
     { value: 'countdown', label: 'Countdown' },
     { value: 'button', label: 'Button' },
   ];
@@ -507,6 +568,105 @@
         {/if}
       {/if}
 
+      {#if displayType === 'chart'}
+        <div class="field">
+          <label class="field-label" for="chart-type">Chart type</label>
+          <Select
+            id="chart-type"
+            bind:value={chart.chartType}
+            options={CHART_TYPES.map((t) => ({ value: t.key, label: t.label }))}
+            size="sm"
+            style={accentStyle}
+          />
+        </div>
+        <div class="field">
+          <div class="sql-label-row">
+            <span class="field-label">Columns</span>
+            <button
+              class="builder-open-btn"
+              type="button"
+              disabled={!canLoadChartColumns || chartColumnsLoading}
+              title={canLoadChartColumns
+                ? 'Run the query for one row to list its columns'
+                : 'Needs an active connection and a SELECT without variables'}
+              onclick={loadChartColumns}>{chartColumnsLoading ? 'Loading…' : 'Load columns'}</button
+            >
+          </div>
+          <div class="chart-columns">
+            {#if chartNeedsX}
+              <span class="chart-col-label">X axis</span>
+              <Select
+                bind:value={chart.xColumn}
+                options={columnOptions(chart.xColumn, '(first text column)')}
+                aria-label="X axis column"
+                size="sm"
+                style={accentStyle}
+              />
+            {/if}
+            <span class="chart-col-label"
+              >{chart.chartType === 'pie'
+                ? 'Value'
+                : chart.chartType === 'histogram'
+                  ? 'Column'
+                  : 'Y axis'}</span
+            >
+            <Select
+              bind:value={chart.yColumn}
+              options={columnOptions(chart.yColumn, '(first number column)')}
+              aria-label="Y axis column"
+              size="sm"
+              style={accentStyle}
+            />
+            {#if chartNeedsY2}
+              <span class="chart-col-label">Y2 axis</span>
+              <Select
+                bind:value={chart.y2Column}
+                options={columnOptions(chart.y2Column, '— none —')}
+                aria-label="Y2 axis column"
+                size="sm"
+                style={accentStyle}
+              />
+            {/if}
+            {#if chartNeedsGroup}
+              <span class="chart-col-label"
+                >{chart.chartType === 'heatmap' ? 'Value' : 'Group by'}</span
+              >
+              <Select
+                bind:value={chart.colorColumn}
+                options={columnOptions(chart.colorColumn, '— none —')}
+                aria-label="Group by column"
+                size="sm"
+                style={accentStyle}
+              />
+            {/if}
+            {#if chartNeedsSize}
+              <span class="chart-col-label">Size</span>
+              <Select
+                bind:value={chart.sizeColumn}
+                options={columnOptions(chart.sizeColumn, '— fixed —')}
+                aria-label="Size column"
+                size="sm"
+                style={accentStyle}
+              />
+            {/if}
+            {#if chart.chartType === 'histogram'}
+              <label class="chart-col-label" for="chart-bins">Bins</label>
+              <input
+                id="chart-bins"
+                class="field-input"
+                type="number"
+                min="2"
+                max="200"
+                bind:value={chart.bins}
+              />
+            {/if}
+          </div>
+          {#if chartColumnsError}
+            <p class="builder-error">{chartColumnsError}</p>
+          {/if}
+        </div>
+      {/if}
+
       {#if displayType === 'button'}
         <div class="field">
           <label class="field-label" for="btn-label">Button label</label>
@@ -619,6 +779,18 @@
 {/if}
 
 <style>
+  .chart-columns {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: var(--spacing-1) var(--spacing-2);
+  }
+
+  .chart-col-label {
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+  }
+
   .dialog {
     background: var(--color-bg-overlay);
     border: 1px solid var(--color-border-strong);

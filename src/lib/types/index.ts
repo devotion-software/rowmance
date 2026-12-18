@@ -832,7 +832,26 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 // ── Dashboards ───────────────────────────────────────────────────────────────
 
-export type WidgetDisplayType = 'count' | 'table' | 'bar_chart' | 'line_chart' | 'countdown' | 'button';
+export type WidgetDisplayType =
+  | 'count'
+  | 'table'
+  | 'bar_chart'
+  | 'line_chart'
+  | 'chart'
+  | 'countdown'
+  | 'button';
+
+/** How a 'chart' widget draws its rows; empty columns fall back to sensible defaults. */
+export interface WidgetChartSettings {
+  chartType: string;
+  xColumn: string;
+  yColumn: string;
+  y2Column: string;
+  colorColumn: string;
+  sizeColumn: string;
+  bins: number;
+  colors?: string[];
+}
 
 export type SingleValueFormat =
   | 'auto'
@@ -860,6 +879,8 @@ export interface DashboardWidget {
   database: string | null;
   sql: string;
   displayType: WidgetDisplayType;
+  /** Chart type, columns and colours, used when displayType === 'chart' */
+  chart?: WidgetChartSettings;
   /** Hex colour string overriding the dashboard's accent colour for this widget, e.g. '#4f46e5'. */
   color?: string | null;
   /** Format for single-value (count) display type */

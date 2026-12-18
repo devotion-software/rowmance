@@ -22,6 +22,9 @@
   import { isMutatingStatement } from '$lib/utils/sql';
   import { errorMessage } from '$lib/utils/errors';
   import { POLL_INTERVAL_PRESETS, formatPollInterval } from '$lib/utils/widget-poll';
+  import { useDashboards } from '$lib/stores/dashboards.svelte';
+  import ContextMenu from '$lib/components/ui/ContextMenu.svelte';
+  import CtxItem from '$lib/components/ui/CtxItem.svelte';
   import {
     CHART_TYPES,
     buildChartConfig,
@@ -353,6 +356,47 @@
     chartStore.setLive(sourceData.sourceId, liveMs ? null : fallback);
   }
 
+  // ── Add to dashboard ───────────────────────────────────────────────────────
+
+  const dashboardsStore = useDashboards();
+  let dashboardMenu = $state<{ x: number; y: number } | null>(null);
+
+  function openDashboardMenu(e: MouseEvent) {
+    void dashboardsStore.load();
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    dashboardMenu = { x: r.left, y: r.bottom + 4 };
+  }
+
+  /** Add this chart to a dashboard as a chart widget running the same SQL. */
+  function addToDashboard(dashboardId: string) {
+    dashboardMenu = null;
+    const q = sourceData?.query;
+    if (!q) return;
+    const cfg = getConfig();
+    const added = dashboardsStore.addWidget(dashboardId, {
+      title: savedChart?.name ?? (cfg.title || 'Chart'),
+      connectionId: q.connectionId,
+      database: q.database ?? null,
+      sql: q.sql,
+      displayType: 'chart',
+      chart: {
+        chartType,
+        xColumn,
+        yColumn,
+        y2Column,
+        colorColumn,
+        sizeColumn,
+        bins,
+        ...(colors.some((c) => c) && { colors: [...colors] }),
+      },
+      pollIntervalMs: liveMs ?? null,
+      w: 6,
+      h: 4,
+    });
+    const name = dashboardsStore.getById(dashboardId)?.name ?? 'the dashboard';
+    if (added) toast.addToast(`Added the chart to “${name}”`, 'success', 2500);
+  }
+
   // ── Colours ──────────────────────────────────────────────────────────────────
 
   const swatchCount = $derived(colorsInUse(spec(), columns, activeRows));
@@ -572,6 +616,35 @@
             </svg>
           </button>
         {/if}
+        {#if canSave}
+          <button
+            class="icon-btn"
+            title="Add to dashboard"
+            aria-label="Add to dashboard"
+            aria-haspopup="menu"
+            onclick={openDashboardMenu}
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="3" y="3" width="7" height="7" rx="1" /><rect
+                x="14"
+                y="3"
+                width="7"
+                height="7"
+                rx="1"
+              /><rect x="3" y="14" width="7" height="7" rx="1" /><path d="M17.5 14v7M14 17.5h7" />
+            </svg>
+          </button>
+        {/if}
         {#if !compact}
           <button
             class="icon-btn"
@@ -620,6 +693,24 @@
         {/if}
       </div>
     </div>
+
+    {#if dashboardMenu}
+      <ContextMenu
+        x={dashboardMenu.x}
+        y={dashboardMenu.y}
+        open
+        minWidth={200}
+        onclose={() => (dashboardMenu = null)}
+      >
+        {#if dashboardsStore.dashboards.length === 0}
+          <CtxItem disabled>No dashboards yet</CtxItem>
+        {:else}
+          {#each dashboardsStore.dashboards as d (d.id)}
+            <CtxItem onclick={() => addToDashboard(d.id)}>Add to {d.name}</CtxItem>
+          {/each}
+        {/if}
+      </ContextMenu>
+    {/if}
 
     {#if liveMs}
       <div class="live-row">

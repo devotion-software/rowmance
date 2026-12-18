@@ -18,6 +18,8 @@
   import CloseCircleIcon from '$lib/components/icons/CloseCircleIcon.svelte';
   import ResizeIcon from '$lib/components/icons/ResizeIcon.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
+  import ChartCanvas from '$lib/components/chart/ChartCanvas.svelte';
+  import type { ColumnMeta } from '$lib/types';
   import RowDetailModal from '$lib/components/dashboard/RowDetailModal.svelte';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
   import { useToast } from '$lib/stores/toast.svelte';
@@ -132,6 +134,7 @@
   let loading = $state(true);
   let error = $state<string | null>(null);
   let columns = $state<string[]>([]);
+  let columnMeta = $state<ColumnMeta[]>([]);
   let rows = $state<Row[]>([]);
   let selectedRow = $state<Row | null>(null);
 
@@ -179,7 +182,13 @@
         widget.connectionId,
         sql,
         0,
-        widget.displayType === 'count' ? 1 : widget.displayType === 'table' ? 200 : 100,
+        widget.displayType === 'count'
+          ? 1
+          : widget.displayType === 'table'
+            ? 200
+            : widget.displayType === 'chart'
+              ? 1000
+              : 100,
         widget.database,
       );
       if (token !== fetchToken) return;
@@ -188,6 +197,7 @@
         else error = result.error;
       } else {
         columns = result.columns.map((c) => c.name);
+        columnMeta = result.columns;
         rows = result.rows;
         error = null;
         liveError = null;
@@ -618,6 +628,27 @@
           </table>
         </div>
       {/if}
+    {:else if widget.displayType === 'chart'}
+      {#if rows.length === 0}
+        <div class="state-placeholder">No data</div>
+      {:else}
+        <div class="chart-js-wrap">
+          <ChartCanvas
+            settings={widget.chart ?? {
+              chartType: 'bar-vertical',
+              xColumn: '',
+              yColumn: '',
+              y2Column: '',
+              colorColumn: '',
+              sizeColumn: '',
+              bins: 20,
+            }}
+            columns={columnMeta}
+            {rows}
+            label="{widget.title} chart"
+          />
+        </div>
+      {/if}
     {:else if widget.displayType === 'bar_chart' || widget.displayType === 'line_chart'}
       {#if chartData.length === 0}
         <div class="state-placeholder">No data</div>
@@ -770,6 +801,14 @@
 {/if}
 
 <style>
+  .chart-js-wrap {
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+    padding: var(--spacing-2);
+    box-sizing: border-box;
+  }
+
   .widget {
     height: 100%;
     background: var(--color-bg-secondary);
