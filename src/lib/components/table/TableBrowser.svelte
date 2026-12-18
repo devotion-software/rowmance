@@ -130,6 +130,7 @@
   import { formatShortcut } from '$lib/components/palette/palette-commands';
   import { buildStarterQuery } from '$lib/utils/starterQuery';
   import { portal } from '$lib/actions/portal';
+  import { useChartData } from '$lib/stores/chartData.svelte';
 
   interface Props {
     connectionId: string;
@@ -161,6 +162,37 @@
   const revertStore = useRevert();
   const lastOperation = useLastOperation();
   const tabDrag = useTabDrag();
+  const chartStore = useChartData();
+
+  // ── Chart integration ─────────────────────────────────────────────────────
+
+  let dtChartSelectedRows = $state<(string | number | boolean | null)[][]>([]);
+
+  // When this panel is focused, automatically feed its data to the chart store.
+  // untrack around update prevents re-tracking chartSource and causing infinite loops.
+  $effect(() => {
+    const r = result;
+    const selRows = dtChartSelectedRows;
+    if (!r || !isFocused) return;
+    untrack(() =>
+      chartStore.update({
+        columns: r.columns as import('$lib/types').ColumnMeta[],
+        allRows: r.rows as (string | number | boolean | null)[][],
+        selectedRows: selRows,
+        source: `${table} — ${database}`,
+        title: table,
+        sourceId: itemId,
+        query: {
+          connectionId,
+          sql: buildSql(),
+          database,
+          instanceDb: instanceDb ?? null,
+          page,
+          pageSize: PAGE_SIZE,
+        },
+      }),
+    );
+  });
 
   // ── Table-name drag-to-split ──────────────────────────────────────────────
   let tableNameDragActive = $state(false);
@@ -2372,6 +2404,9 @@
           onRenameColumn={handleRenameColumn}
           onQuickFilter={handleQuickFilter}
           onHideColumn={toggleColumn}
+          onSelectedRowsChange={(rows) => {
+            dtChartSelectedRows = rows;
+          }}
         />
       {/key}
     {:else}

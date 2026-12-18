@@ -29,6 +29,7 @@
     "@tauri-apps/plugin-dialog": "^2",
     "@tauri-apps/plugin-fs": "^2",
     "@tauri-apps/plugin-shell": "^2",
+    "chart.js": "^4.5.1",
     "codemirror": "^6",
     "d3-drag": "^3.0.0",
     "d3-selection": "^3.0.0",
@@ -36,6 +37,7 @@
     "diff": "^9.0.0",
     "elkjs": "^0.11.1",
     "fuse.js": "^7",
+    "jspdf": "^4.2.1",
     "marked": "^18.0.5",
     "sql-formatter": "^15",
     "svelte": "^5.0.0"

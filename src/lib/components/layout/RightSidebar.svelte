@@ -1,7 +1,7 @@
 <!--
   RightSidebar — toggleable right panel with icon tabs.
   Only one panel is active at a time; clicking the active tab collapses the sidebar.
-  Panels: Query History, Saved Queries, Column Inspector, Relations, JSON Viewer, Dashboards, AI Chats.
+  Panels: Query History, Saved Queries, Column Inspector, Relations, JSON Viewer, Dashboards, AI Chats, Chart.
 -->
 <script lang="ts">
   import { untrack } from 'svelte';
@@ -22,9 +22,13 @@
   import type { AppCommandDetail } from '$lib/components/palette/palette-commands';
   import type { Component } from 'svelte';
   import CtxMenuContainer from '$lib/components/ui/ContextMenu.svelte';
+  import ChartIcon from '$lib/components/icons/ChartIcon.svelte';
+  import ChartPanel from '$lib/components/chart/ChartPanel.svelte';
+  import type { SerializedChartConfig } from '$lib/components/chart/ChartPanel.svelte';
   import CtxItem from '$lib/components/ui/CtxItem.svelte';
   import CtxSep from '$lib/components/ui/CtxSep.svelte';
   import { useSettings } from '$lib/stores/settings.svelte';
+  import { usePanels } from '$lib/stores/panels.svelte';
   import { movePanel, orderPanels, toggleHidden } from '$lib/utils/panelOrder';
 
   type ActivePanel =
@@ -36,6 +40,7 @@
     | 'json'
     | 'dashboards'
     | 'ai-chat'
+    | 'chart'
     | null;
 
   interface Props {
@@ -66,10 +71,12 @@
     { id: 'json', title: 'JSON Viewer', icon: JsonIcon, iconSize: 15 },
     { id: 'dashboards', title: 'Dashboards', icon: GridIcon, iconSize: 13 },
     { id: 'ai-chat', title: 'AI Chats', icon: ChatIcon, iconSize: 15 },
+    { id: 'chart', title: 'Chart', icon: ChartIcon, iconSize: 15 },
   ];
   const DEFAULT_ORDER = PANELS.map((p) => p.id);
 
   const settingsStore = useSettings();
+  const panelStore = usePanels();
 
   const panelOrder = $derived(
     orderPanels(DEFAULT_ORDER, settingsStore.settings.rightSidebarPanelOrder ?? []),
@@ -152,7 +159,15 @@
       if (command === 'show-right-panel' && panel) selectPanel(panel);
     }
     document.addEventListener('app-command', onAppCommand);
-    return () => document.removeEventListener('app-command', onAppCommand);
+    function onOpenPanel(e: Event) {
+      const panel = (e as CustomEvent<string>).detail as ActivePanel;
+      if (panel) selectPanel(panel);
+    }
+    document.addEventListener('open-right-panel', onOpenPanel);
+    return () => {
+      document.removeEventListener('app-command', onAppCommand);
+      document.removeEventListener('open-right-panel', onOpenPanel);
+    };
   });
 </script>
 
@@ -242,6 +257,17 @@
     {:else if activePanel === 'ai-chat'}
       <div id="panel-ai-chat" role="tabpanel" aria-label="AI Chats" class="relations-tabpanel">
         <AiChatPanel />
+      </div>
+    {:else if activePanel === 'chart'}
+      <div id="panel-chart" role="tabpanel" aria-label="Chart" class="chart-tabpanel">
+        <ChartPanel
+          compact
+          onOpenAsTab={(config: SerializedChartConfig, sourceId: string) => {
+            panelStore.openInFocused({ kind: 'chart', sourceId, initialConfig: config });
+            // The tab shows the same chart full size, so get the sidebar out of the way.
+            document.dispatchEvent(new CustomEvent('close-right-sidebar'));
+          }}
+        />
       </div>
     {/if}
   </div>
@@ -333,6 +359,14 @@
   }
 
   .relations-tabpanel {
+    flex: 1;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .chart-tabpanel {
     flex: 1;
     overflow: hidden;
     display: flex;

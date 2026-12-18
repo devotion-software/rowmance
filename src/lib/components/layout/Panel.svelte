@@ -31,6 +31,8 @@
   import { useSessionRestore } from '$lib/stores/sessionRestore.svelte';
   import { useConnections } from '$lib/stores/connections.svelte';
   import { contentConnectionId } from '$lib/utils/sessionSnapshot';
+  import ChartView from '$lib/components/chart/ChartView.svelte';
+  import type { SerializedChartConfig } from '$lib/components/chart/ChartPanel.svelte';
 
   interface Props {
     panel: PanelState;
@@ -167,6 +169,13 @@
     {#key panel.content.conversationId}
       <AiChatTabPanel conversationId={panel.content.conversationId} />
     {/key}
+  {:else if panel.content.kind === 'chart'}
+    <ChartView
+      initialConfig={(panel.content.initialConfig as SerializedChartConfig | undefined) ?? null}
+      sourceId={panel.content.sourceId}
+      {itemId}
+      {splitId}
+    />
   {:else if emptyPanelMode === 'full'}
     <EmptyPanelPlaceholder />
   {:else}
@@ -195,5 +204,4 @@
     pointer-events: none;
     background: rgba(0, 0, 0, 0.02);
   }
-
 </style>

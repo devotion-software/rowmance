@@ -541,6 +541,22 @@ export type PanelKind =
   | { kind: 'connections' }
   | { kind: 'dashboard'; dashboardId: string }
   | { kind: 'ai_chat'; conversationId: string }
+  | {
+      kind: 'chart';
+      /** The table or query the chart was opened from (see the chartData store). */
+      sourceId?: string;
+      initialConfig?: {
+        title: string;
+        chartType: string;
+        xColumn: string;
+        yColumn: string;
+        y2Column: string;
+        colorColumn: string;
+        sizeColumn: string;
+        useSelectedOnly: boolean;
+        bins: number;
+      };
+    }
   | { kind: 'empty' };
 
 export interface PanelState {

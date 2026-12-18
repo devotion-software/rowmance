@@ -39,6 +39,8 @@ export function panelLabel(
       return dashboardsById.get(content.dashboardId)?.name ?? 'Dashboard';
     case 'ai_chat':
       return useAiChat().getById(content.conversationId)?.title ?? 'AI Chat';
+    case 'chart':
+      return content.initialConfig?.title ? `${content.initialConfig.title} Chart` : 'Chart';
     case 'empty':
       return 'Empty';
   }

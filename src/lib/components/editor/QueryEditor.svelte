@@ -102,6 +102,7 @@
   import SearchIcon from '$lib/components/icons/SearchIcon.svelte';
   import { useQueryEditorTables } from '$lib/stores/queryEditorTables.svelte';
   import { queryTables } from '$lib/utils/queryTables';
+  import { useChartData, type ChartSourceData } from '$lib/stores/chartData.svelte';
 
   interface Props {
     connectionId: string;
@@ -134,6 +135,7 @@
   const revertStore = useRevert();
   const liveView = useLiveView();
   const shortcutsStore = useShortcuts();
+  const chartStore = useChartData();
 
   const cached = untrack(() => (editorId ? queryEditorCache.get(editorId) : undefined));
 
@@ -267,6 +269,56 @@
       panelStore.setItemDirty(dirtyKey, sqlText.trim() !== '' || descriptionText.trim() !== '');
     }
   });
+
+  // ── Chart integration ────────────────────────────────────────────────────
+
+  const chartSourceId = $derived(`query:${editorId}`);
+
+  // Live-update chart when result rows change (only if this source is active).
+  // untrack prevents reading chartSource inside updateRows() from creating a dependency.
+  $effect(() => {
+    const r = results[activeResultTab];
+    const sid = chartSourceId;
+    if (!r || !r.columns) return;
+    untrack(() => chartStore.updateRows(sid, r.rows as (string | number | boolean | null)[][], []));
+  });
+
+  function chartSourceFor(r: QueryResult, tab: number): ChartSourceData {
+    // Name the chart after the saved query (or just "Query"), adding the result
+    // number only when the run returned several result sets.
+    const name = currentSavedQueryName?.trim() || 'Query';
+    const multi = results.length > 1;
+    return {
+      columns: r.columns as import('$lib/types').ColumnMeta[],
+      allRows: r.rows as (string | number | boolean | null)[][],
+      selectedRows: [],
+      source: multi ? `${name} — result ${tab + 1} of ${results.length}` : name,
+      title: multi ? `${name} (${tab + 1})` : name,
+      sourceId: chartSourceId,
+      query: {
+        connectionId,
+        sql: executedStatements[tab] ?? executedSql,
+        database: selectedDatabase || null,
+        sessionId: editorId ?? null,
+      },
+    };
+  }
+
+  // While this editor is the focused tab and its active result has rows, make it
+  // the chart sidebar's source, the same way a focused table is.
+  $effect(() => {
+    if (!isFocusedPanel) return;
+    const tab = activeResultTab;
+    const r = results[tab];
+    if (!r || r.error || !r.columns?.length) return;
+    untrack(() => chartStore.update(chartSourceFor(r, tab)));
+  });
+
+  function openChartForCurrentResult() {
+    const r = results[activeResultTab];
+    if (!r || !r.columns || r.rows.length === 0) return;
+    chartStore.openChart(chartSourceFor(r, activeResultTab));
+  }
 
   let currentSavedQueryId = $state<string | undefined>(untrack(() => initialSavedQueryId));
   let currentSavedQueryName = $state<string | undefined>(untrack(() => initialSavedQueryName));
@@ -2488,6 +2540,14 @@
       <button class="toolbar-btn" onclick={runExplain} disabled={isRunning} title="Explain query">
         <SearchIcon width={13} height={13} />
         <span>Explain</span>
+      </button>
+      <button
+        class="toolbar-btn"
+        onclick={openChartForCurrentResult}
+        disabled={!results[activeResultTab]?.rows?.length}
+        title="Chart results"
+      >
+        Chart
       </button>
     {/if}
   </div>
