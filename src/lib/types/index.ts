@@ -543,6 +543,8 @@ export type PanelKind =
   | { kind: 'ai_chat'; conversationId: string }
   | {
       kind: 'chart';
+      /** Identifies this chart tab, so one source can be charted in several tabs. */
+      chartId?: string;
       /** The table or query the chart was opened from (see the chartData store). */
       sourceId?: string;
       initialConfig?: {

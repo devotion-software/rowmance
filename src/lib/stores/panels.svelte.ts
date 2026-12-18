@@ -93,7 +93,11 @@ export function sameContent(a: PanelKind, b: PanelKind): boolean {
     case 'ai_chat':
       return b.kind === 'ai_chat' && a.conversationId === b.conversationId;
     case 'chart':
-      return b.kind === 'chart' && a.sourceId === b.sourceId;
+      // Each chart tab is its own chart; older tabs without an id match by source.
+      return (
+        b.kind === 'chart' &&
+        (a.chartId || b.chartId ? a.chartId === b.chartId : a.sourceId === b.sourceId)
+      );
     case 'empty':
       return true;
   }

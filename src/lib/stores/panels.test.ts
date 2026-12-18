@@ -244,3 +244,25 @@ describe('usePanels', () => {
     expect(store.splitCount).toBe(1);
   });
 });
+
+describe('sameContent for chart tabs', () => {
+  it('treats chart tabs with different ids as different tabs, even for one source', async () => {
+    const { sameContent } = await import('./panels.svelte');
+    const a = { kind: 'chart', chartId: 'c1', sourceId: 's' } as const;
+    expect(sameContent(a, { kind: 'chart', chartId: 'c2', sourceId: 's' })).toBe(false);
+    expect(sameContent(a, { kind: 'chart', chartId: 'c1', sourceId: 's' })).toBe(true);
+    expect(sameContent({ kind: 'chart', sourceId: 's' }, { kind: 'chart', sourceId: 's' })).toBe(
+      true,
+    );
+  });
+
+  it('opens a second chart of the same source as a second tab', async () => {
+    vi.resetModules();
+    const { usePanels } = await import('./panels.svelte');
+    const store = usePanels();
+    store.openInFocused({ kind: 'chart', chartId: 'c1', sourceId: 's' });
+    store.openInFocused({ kind: 'chart', chartId: 'c2', sourceId: 's' });
+    const kinds = store.openItems.filter((i) => i.content.kind === 'chart');
+    expect(kinds).toHaveLength(2);
+  });
+});
