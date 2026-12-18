@@ -188,3 +188,63 @@ describe('statementRangeAtCursor', () => {
     expect(sql.slice(r.from, r.to)).toBe('SELECT 1');
   });
 });
+
+describe('splitStatements with routine bodies', () => {
+  it('keeps a MySQL trigger body together', () => {
+    const sql = `CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW
+BEGIN
+  IF NEW.x > 1 THEN SET NEW.y = CASE WHEN NEW.x > 5 THEN 1 ELSE 2 END; END IF;
+  SET NEW.z = 1;
+END;
+SELECT 1;`;
+    const out = splitStatements(sql);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatch(/^CREATE TRIGGER[\s\S]*END$/);
+    expect(out[1]).toBe('SELECT 1');
+  });
+
+  it('honours DELIMITER lines', () => {
+    const sql = `DELIMITER //
+CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END//
+DELIMITER ;
+CALL p();`;
+    expect(splitStatements(sql)).toEqual([
+      'CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END',
+      'CALL p()',
+    ]);
+  });
+
+  it('keeps Postgres dollar-quoted bodies together', () => {
+    const sql = `CREATE FUNCTION f() RETURNS int AS $body$ BEGIN RETURN 1; END; $body$ LANGUAGE plpgsql; SELECT $1;`;
+    const out = splitStatements(sql);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toContain('LANGUAGE plpgsql');
+  });
+
+  it('splits on GO and ignores BEGIN TRANSACTION', () => {
+    const sql = `CREATE PROCEDURE p AS
+BEGIN
+  BEGIN TRANSACTION;
+  UPDATE a SET x = 1;
+  COMMIT;
+END
+GO
+SELECT 1`;
+    const out = splitStatements(sql);
+    expect(out).toHaveLength(2);
+    expect(out[1]).toBe('SELECT 1');
+  });
+
+  it('does not treat BEGIN in ordinary statements as a block', () => {
+    expect(splitStatements('BEGIN; UPDATE a SET x = 1; COMMIT;')).toEqual([
+      'BEGIN',
+      'UPDATE a SET x = 1',
+      'COMMIT',
+    ]);
+  });
+
+  it('finds a routine under the cursor', () => {
+    const sql = 'SELECT 0;\nCREATE TRIGGER t AFTER INSERT ON a FOR EACH ROW BEGIN SELECT 1; END;';
+    expect(statementAtCursor(sql, sql.indexOf('SELECT 1'))).toMatch(/^CREATE TRIGGER.*END$/);
+  });
+});

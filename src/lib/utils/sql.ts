@@ -3,122 +3,165 @@
  * These are pure functions with no side effects, making them straightforward to test.
  */
 
+/** A statement's raw segment and its trimmed text range in the document. */
+export interface StatementSegment {
+  /** Start and end of the raw segment (between delimiters). */
+  segStart: number;
+  segEnd: number;
+  /** Trimmed statement text range, excluding its delimiter. */
+  from: number;
+  to: number;
+}
+
+const COMPOUND_OBJECTS = new Set(['TRIGGER', 'PROCEDURE', 'PROC', 'FUNCTION', 'EVENT']);
+const END_IGNORED = new Set(['IF', 'LOOP', 'WHILE', 'REPEAT']);
+const BEGIN_NOT_BLOCK = new Set(['TRAN', 'TRANSACTION', 'DISTRIBUTED']);
+
+function isIdentStart(c: string | undefined): boolean {
+  return c !== undefined && /[A-Za-z_]/.test(c);
+}
+function isIdentChar(c: string | undefined): boolean {
+  return c !== undefined && /[A-Za-z0-9_$]/.test(c);
+}
+
 /**
- * Split a SQL document into individual statements by splitting on semicolons,
- * while respecting single-quoted strings, double-quoted identifiers,
- * backtick-quoted identifiers, and both single-line (--) and block comments (/ * ... * /).
+ * Find each statement in a SQL document. Statements end at the delimiter (`;`
+ * by default) outside strings, quoted identifiers, comments and dollar-quoted
+ * bodies (`$$ … $$`, `$tag$ … $tag$`). Also understands:
+ * - `DELIMITER //` lines (as in the MySQL client and dumps), which change the
+ *   delimiter and are not statements themselves;
+ * - `BEGIN … END` bodies of CREATE TRIGGER / PROCEDURE / FUNCTION / EVENT,
+ *   whose inner semicolons don't end the statement;
+ * - SQL Server's `GO` batch separator on a line of its own.
  *
- * Returns an array of trimmed, non-empty statement strings.
+ * Mirrored in `src-tauri/src/lib_sql.rs`; keep the two in step.
  */
-export function splitStatements(sql: string): string[] {
-  const statements: string[] = [];
-  let current = '';
+export function statementSegments(sql: string): StatementSegment[] {
+  const segments: StatementSegment[] = [];
+  let delimiter = ';';
+  let segStart = 0;
+  let depth = 0;
+  // Leading keywords of the current statement, upper-cased (first few only).
+  let head: string[] = [];
   let i = 0;
+
+  const push = (segEnd: number) => {
+    let from = segStart;
+    let to = segEnd;
+    while (from < to && /\s/.test(sql[from])) from++;
+    while (to > from && /\s/.test(sql[to - 1])) to--;
+    if (to > from) segments.push({ segStart, segEnd, from, to });
+  };
+  const reset = (next: number) => {
+    segStart = next;
+    depth = 0;
+    head = [];
+  };
+  const isCompound = () =>
+    head[0] === 'CREATE' && head.slice(1, 8).some((w) => COMPOUND_OBJECTS.has(w));
+  const atLineStart = (pos: number) => {
+    let k = pos - 1;
+    while (k >= 0 && (sql[k] === ' ' || sql[k] === '\t')) k--;
+    return k < 0 || sql[k] === '\n';
+  };
+  const lineEnd = (pos: number) => {
+    const nl = sql.indexOf('\n', pos);
+    return nl === -1 ? sql.length : nl;
+  };
 
   while (i < sql.length) {
     const char = sql[i];
     const next = sql[i + 1];
 
+    if (atLineStart(i)) {
+      const end = lineEnd(i);
+      const line = sql.slice(i, end);
+      // DELIMITER only counts between statements.
+      const delim = /^DELIMITER[ \t]+(\S+)/i.exec(line);
+      if (delim && sql.slice(segStart, i).trim() === '') {
+        delimiter = delim[1];
+        i = end;
+        reset(i);
+        continue;
+      }
+      if (/^GO[ \t]*\r?$/i.test(line)) {
+        push(i);
+        i = end;
+        reset(i);
+        continue;
+      }
+    }
+
     // Block comment: /* ... */
     if (char === '/' && next === '*') {
       const end = sql.indexOf('*/', i + 2);
-      if (end === -1) {
-        current += sql.slice(i);
-        break;
-      }
-      current += sql.slice(i, end + 2);
-      i = end + 2;
+      i = end === -1 ? sql.length : end + 2;
       continue;
     }
-
     // Single-line comment: -- ... \n
     if (char === '-' && next === '-') {
-      const end = sql.indexOf('\n', i);
-      if (end === -1) {
-        current += sql.slice(i);
-        break;
-      }
-      current += sql.slice(i, end + 1);
-      i = end + 1;
+      i = lineEnd(i);
       continue;
     }
-
-    // Quoted strings: ' ... ' (with '' escape)
-    if (char === "'") {
+    // Quoted strings and identifiers, with doubled-quote escapes.
+    if (char === "'" || char === '"' || char === '`') {
       let j = i + 1;
       while (j < sql.length) {
-        if (sql[j] === "'" && sql[j + 1] === "'") {
-          j += 2; // escaped quote
-        } else if (sql[j] === "'") {
+        if (sql[j] === char && sql[j + 1] === char) j += 2;
+        else if (sql[j] === char) {
           j++;
           break;
-        } else {
-          j++;
-        }
+        } else j++;
       }
-      current += sql.slice(i, j);
       i = j;
       continue;
     }
-
-    // Double-quoted identifiers: " ... " (with "" escape)
-    if (char === '"') {
-      let j = i + 1;
-      while (j < sql.length) {
-        if (sql[j] === '"' && sql[j + 1] === '"') {
-          j += 2;
-        } else if (sql[j] === '"') {
-          j++;
-          break;
-        } else {
-          j++;
-        }
+    // Dollar-quoted body: $$ ... $$ or $tag$ ... $tag$
+    if (char === '$' && !isIdentChar(sql[i - 1]) && delimiter !== '$$') {
+      const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i, i + 64));
+      if (tag) {
+        const close = sql.indexOf(tag[0], i + tag[0].length);
+        i = close === -1 ? sql.length : close + tag[0].length;
+        continue;
       }
-      current += sql.slice(i, j);
+    }
+    // Keywords: track the statement head and BEGIN/CASE … END nesting.
+    if (isIdentStart(char) && !isIdentChar(sql[i - 1])) {
+      let j = i + 1;
+      while (isIdentChar(sql[j])) j++;
+      const word = sql.slice(i, j).toUpperCase();
+      if (head.length < 8) head.push(word);
+      if (word === 'BEGIN' && isCompound()) {
+        const after = /^\s*([A-Za-z_]+)/.exec(sql.slice(j, j + 40));
+        if (!after || !BEGIN_NOT_BLOCK.has(after[1].toUpperCase())) depth++;
+      } else if (word === 'CASE' && depth > 0) {
+        depth++;
+      } else if (word === 'END' && depth > 0) {
+        const after = /^\s*([A-Za-z_]+)/.exec(sql.slice(j, j + 40));
+        if (!after || !END_IGNORED.has(after[1].toUpperCase())) depth--;
+      }
       i = j;
       continue;
     }
-
-    // Backtick-quoted identifiers: ` ... ` (with `` escape)
-    if (char === '`') {
-      let j = i + 1;
-      while (j < sql.length) {
-        if (sql[j] === '`' && sql[j + 1] === '`') {
-          j += 2;
-        } else if (sql[j] === '`') {
-          j++;
-          break;
-        } else {
-          j++;
-        }
-      }
-      current += sql.slice(i, j);
-      i = j;
-      continue;
-    }
-
     // Statement delimiter
-    if (char === ';') {
-      const trimmed = current.trim();
-      if (trimmed.length > 0) {
-        statements.push(trimmed);
-      }
-      current = '';
-      i++;
+    if (depth === 0 && sql.startsWith(delimiter, i)) {
+      push(i);
+      i += delimiter.length;
+      reset(i);
       continue;
     }
-
-    current += char;
     i++;
   }
+  push(sql.length);
+  return segments;
+}
 
-  // Capture any trailing statement without a trailing semicolon
-  const trailing = current.trim();
-  if (trailing.length > 0) {
-    statements.push(trailing);
-  }
-
-  return statements;
+/**
+ * Split a SQL document into its statements (see `statementSegments`).
+ * Returns trimmed, non-empty statement strings without their delimiters.
+ */
+export function splitStatements(sql: string): string[] {
+  return statementSegments(sql).map((s) => sql.slice(s.from, s.to));
 }
 
 /**
@@ -141,75 +184,21 @@ export function statementRangeAtCursor(
   sql: string,
   cursorPos: number,
 ): { from: number; to: number } {
-  // Find statement boundaries by locating semicolons outside quoted regions.
-  const boundaries: number[] = [-1]; // start sentinel
-  let i = 0;
-
-  while (i < sql.length) {
-    const char = sql[i];
-    const next = sql[i + 1];
-
-    if (char === '/' && next === '*') {
-      const end = sql.indexOf('*/', i + 2);
-      i = end === -1 ? sql.length : end + 2;
-      continue;
-    }
-    if (char === '-' && next === '-') {
-      const end = sql.indexOf('\n', i);
-      i = end === -1 ? sql.length : end + 1;
-      continue;
-    }
-    if (char === "'") {
-      let j = i + 1;
-      while (j < sql.length) {
-        if (sql[j] === "'" && sql[j + 1] === "'") j += 2;
-        else if (sql[j] === "'") {
-          j++;
-          break;
-        } else j++;
-      }
-      i = j;
-      continue;
-    }
-    if (char === '"' || char === '`') {
-      const close = char;
-      let j = i + 1;
-      while (j < sql.length) {
-        if (sql[j] === close && sql[j + 1] === close) {
-          j += 2;
-        } else if (sql[j] === close) {
-          j++;
-          break;
-        } else {
-          j++;
-        }
-      }
-      i = j;
-      continue;
-    }
-    if (char === ';') {
-      boundaries.push(i);
-    }
-    i++;
+  const segments = statementSegments(sql);
+  // The segment containing the cursor; between two, the later one (matching
+  // the cursor sitting just after a delimiter).
+  const hit =
+    segments.find((s) => cursorPos >= s.segStart && cursorPos <= s.segEnd) ??
+    [...segments].reverse().find((s) => cursorPos >= s.segStart) ??
+    segments[0];
+  if (!hit) {
+    let from = 0;
+    let to = sql.length;
+    while (from < to && /\s/.test(sql[from])) from++;
+    while (to > from && /\s/.test(sql[to - 1])) to--;
+    return { from, to };
   }
-  boundaries.push(sql.length); // end sentinel
-
-  const trimmed = (start: number, end: number) => {
-    while (start < end && /\s/.test(sql[start])) start++;
-    while (end > start && /\s/.test(sql[end - 1])) end--;
-    return { from: start, to: end };
-  };
-
-  // Find the segment whose range contains cursorPos.
-  for (let b = 0; b < boundaries.length - 1; b++) {
-    const start = boundaries[b] + 1;
-    const end = boundaries[b + 1];
-    if (cursorPos >= start && cursorPos <= end) {
-      return trimmed(start, end);
-    }
-  }
-
-  return trimmed(0, sql.length);
+  return { from: hit.from, to: hit.to };
 }
 
 /**
