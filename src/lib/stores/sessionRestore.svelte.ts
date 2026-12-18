@@ -20,6 +20,7 @@ import {
 import { usePanels } from './panels.svelte';
 import { useSettings } from './settings.svelte';
 import { queryEditorCache } from './queryEditorState';
+import type { PanelKind } from '$lib/types';
 
 export const SESSION_STORAGE_KEY = 'rowmance:session-tabs';
 const SAVE_DEBOUNCE_MS = 750;
@@ -68,6 +69,15 @@ export function useSessionRestore() {
       dormantIds = next;
     },
   };
+}
+
+/**
+ * Mark restored tabs that need a closed connection as dormant, like a startup
+ * restore does (used when opening a saved tab group).
+ */
+export function markRestoredDormant(items: { id: string; content: PanelKind }[]): void {
+  const ids = items.filter((i) => restoresDormant(i.content)).map((i) => i.id);
+  if (ids.length > 0) dormantIds = new Set([...dormantIds, ...ids]);
 }
 
 /** Write the snapshot now (cancelling any pending debounced save). */

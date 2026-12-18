@@ -11,6 +11,8 @@
   import Sidebar from './Sidebar.svelte';
   import TableSmIcon from '$lib/components/icons/TableSmIcon.svelte';
   import { useQueryEditorTables } from '$lib/stores/queryEditorTables.svelte';
+  import { useTabGroups } from '$lib/stores/tabGroups.svelte';
+  import SaveTabGroupDialog from './SaveTabGroupDialog.svelte';
   import SplitPanel from './SplitPanel.svelte';
   import RightSidebar from './RightSidebar.svelte';
   import StatusBar from './StatusBar.svelte';
@@ -172,6 +174,7 @@
   type ViewMode = 'data' | 'structure' | 'sql';
 
   const queryEditorTables = useQueryEditorTables();
+  const tabGroups = useTabGroups();
 
   /** Tables the focused query tab's current statement uses, shown as title bar chips. */
   const queryTabTables = $derived(
@@ -1264,6 +1267,10 @@
   open={statusBarMenuOpen}
   onclose={() => (statusBarMenuOpen = false)}
 />
+
+{#if tabGroups.saveDialogOpen}
+  <SaveTabGroupDialog />
+{/if}
 
 {#if connChipOpen && activeConnection}
   <div

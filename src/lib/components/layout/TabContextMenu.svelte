@@ -4,6 +4,9 @@
   import ContextMenu from '$lib/components/ui/ContextMenu.svelte';
   import CtxItem from '$lib/components/ui/CtxItem.svelte';
   import CtxSep from '$lib/components/ui/CtxSep.svelte';
+  import CtxSubmenuItem from '$lib/components/ui/CtxSubmenuItem.svelte';
+  import { useTabGroups } from '$lib/stores/tabGroups.svelte';
+  import { useToast } from '$lib/stores/toast.svelte';
   import {
     generateSqlSelectAll,
     generateSqlSelectFirst,
@@ -47,6 +50,14 @@
   const panelStore = usePanels();
   const connectionStore = useConnections();
   const settingsStore = useSettings();
+  const tabGroups = useTabGroups();
+  const toast = useToast();
+
+  async function openTabGroup(id: string, name: string): Promise<void> {
+    onclose();
+    const count = await tabGroups.open(id);
+    if (count === 0) toast.addToast(`Nothing to open in "${name}"`, 'info');
+  }
 
   const splitItems = $derived(panelStore.getSplitItems(splitId));
   const itemIndex = $derived(splitItems.findIndex((i) => i.id === item.id));
@@ -227,4 +238,33 @@
       }}>Close split</CtxItem
     >
   {/if}
+  <CtxSep />
+  <CtxSubmenuItem label="Tab Groups">
+    <CtxItem
+      onclick={() => {
+        onclose();
+        tabGroups.openSaveDialog();
+      }}>Save Tabs as Group…</CtxItem
+    >
+    {#if tabGroups.groups.length > 0}
+      <CtxSep />
+      {#each tabGroups.groups as group (group.id)}
+        <CtxItem onclick={() => void openTabGroup(group.id, group.name)}
+          >Open “{group.name}” ({group.tabCount})</CtxItem
+        >
+      {/each}
+      <CtxSep />
+      <CtxSubmenuItem label="Delete Group">
+        {#each tabGroups.groups as group (group.id)}
+          <CtxItem
+            danger
+            onclick={() => {
+              tabGroups.remove(group.id);
+              toast.addToast(`Deleted tab group "${group.name}"`, 'info');
+            }}>{group.name}</CtxItem
+          >
+        {/each}
+      </CtxSubmenuItem>
+    {/if}
+  </CtxSubmenuItem>
 </ContextMenu>
