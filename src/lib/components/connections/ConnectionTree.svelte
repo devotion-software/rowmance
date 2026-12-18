@@ -55,6 +55,8 @@
   import DbObjectsTree from './DbObjectsTree.svelte';
   import CharsetCollationFields from './CharsetCollationFields.svelte';
   import DatabaseCharsetDialog from './DatabaseCharsetDialog.svelte';
+  import SqlDumpDialog from './SqlDumpDialog.svelte';
+  import SqlImportModal from '$lib/components/table/SqlImportModal.svelte';
   import { charsetSupport, createDatabaseSql, validSettings } from '$lib/utils/dbCharset';
   import { createTemplate, objectFamily, viewEditScript } from '$lib/utils/dbObjects';
   import type { ConnectionProfile, ConnectionGroup, TableInfo } from '$lib/types';
@@ -279,6 +281,24 @@
   let createDbCollation = $state('');
   /** The database whose character set / collation dialog is open. */
   let charsetDialog = $state<{ connectionId: string; database: string } | null>(null);
+  /** Target of the open "Import SQL File" / "Dump to SQL File" dialog. */
+  interface DbTarget {
+    connectionId: string;
+    database: string;
+    instanceDb?: string;
+  }
+  let sqlImportTarget = $state<DbTarget | null>(null);
+  let dumpTarget = $state<DbTarget | null>(null);
+
+  /** Reload a database's (or SQL Server schema's) tables after an import. */
+  async function reloadTables(t: DbTarget): Promise<void> {
+    const cacheKey = t.instanceDb ? `${t.instanceDb}/${t.database}` : t.database;
+    const connMap = new Map(schemaCache.get(t.connectionId) ?? []);
+    connMap.set(cacheKey, []);
+    schemaCache = new Map([...schemaCache, [t.connectionId, connMap]]);
+    if (t.instanceDb) await loadTablesForSchema(t.connectionId, t.instanceDb, t.database);
+    else await loadTables(t.connectionId, t.database);
+  }
   let createDbError = $state('');
   let createDbLoading = $state(false);
 
@@ -2872,6 +2892,23 @@
       >
     {/if}
     <CtxSep />
+    {#if !dbCtxProfile?.readOnly}
+      <CtxItem
+        onclick={() => {
+          if (!dbCtx) return;
+          sqlImportTarget = { connectionId: dbCtx.connectionId, database: dbCtx.database };
+          dbCtx = null;
+        }}>Import SQL File…</CtxItem
+      >
+    {/if}
+    <CtxItem
+      onclick={() => {
+        if (!dbCtx) return;
+        dumpTarget = { connectionId: dbCtx.connectionId, database: dbCtx.database };
+        dbCtx = null;
+      }}>Dump to SQL File…</CtxItem
+    >
+    <CtxSep />
     <CtxItem onclick={ctxRefreshDatabase}>Refresh</CtxItem>
     <CtxItem onclick={ctxOpenErd}>Open ERD</CtxItem>
     <CtxSep />
@@ -2943,6 +2980,25 @@
     {/if}
     <CtxItem onclick={ctxNewQueryEditorForSchema}>New Query Editor</CtxItem>
     <CtxItem onclick={ctxOpenErdForSchema}>Open ERD</CtxItem>
+    <CtxSep />
+    {#if !schemaProfile?.readOnly}
+      <CtxItem
+        onclick={() => {
+          if (!schemaCtx) return;
+          const { connectionId, schema, instanceDb } = schemaCtx;
+          sqlImportTarget = { connectionId, database: schema, instanceDb };
+          schemaCtx = null;
+        }}>Import SQL File…</CtxItem
+      >
+    {/if}
+    <CtxItem
+      onclick={() => {
+        if (!schemaCtx) return;
+        const { connectionId, schema, instanceDb } = schemaCtx;
+        dumpTarget = { connectionId, database: schema, instanceDb };
+        schemaCtx = null;
+      }}>Dump to SQL File…</CtxItem
+    >
     <CtxSep />
     <CtxItem onclick={ctxRefreshSchema}>Refresh</CtxItem>
     <CtxItem
@@ -3287,6 +3343,35 @@
       </div>
     </div>
   </Modal>
+{/if}
+
+{#if sqlImportTarget}
+  {@const target = sqlImportTarget}
+  <SqlImportModal
+    connectionId={target.connectionId}
+    database={target.database}
+    instanceDb={target.instanceDb ?? null}
+    source="file"
+    onclose={() => (sqlImportTarget = null)}
+    onimported={(count) => {
+      toast.addToast(`Executed ${count} statement${count !== 1 ? 's' : ''}`, 'success', 3000);
+      void reloadTables(target);
+    }}
+  />
+{/if}
+
+{#if dumpTarget}
+  {@const dumpProfile = connectionStore.getById(dumpTarget.connectionId)}
+  {#if dumpProfile}
+    <SqlDumpDialog
+      connectionId={dumpTarget.connectionId}
+      database={dumpTarget.database}
+      instanceDb={dumpTarget.instanceDb}
+      dbType={dumpProfile.dbType}
+      dialect={dumpProfile.dialectInfo}
+      onclose={() => (dumpTarget = null)}
+    />
+  {/if}
 {/if}
 
 {#if charsetDialog}

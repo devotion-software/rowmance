@@ -2,6 +2,7 @@ pub mod ai_chat;
 pub mod clipboard;
 pub mod connections;
 pub mod dashboards;
+pub mod dump;
 pub mod erd;
 pub mod export;
 pub mod file_saved_queries;

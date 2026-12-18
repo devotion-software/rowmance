@@ -36,3 +36,42 @@ export async function exportResultToFile(
     connectionId,
   });
 }
+
+export interface SqlDumpOptions {
+  /** Tables (and views) to dump; empty means all. */
+  tables: string[];
+  structure: boolean;
+  data: boolean;
+  dropExisting: boolean;
+  backslashEscapes: boolean;
+  dbType: string;
+}
+
+export interface SqlDumpSummary {
+  tables: number;
+  rows: number;
+}
+
+export interface SqlDumpProgress {
+  table: string;
+  current: number;
+  total: number;
+  rows: number;
+}
+
+/** Write tables of `database` to a .sql file (DDL, then INSERTs). */
+export async function exportSqlDump(
+  connectionId: string,
+  database: string,
+  instanceDb: string | null,
+  filePath: string,
+  options: SqlDumpOptions,
+): Promise<SqlDumpSummary> {
+  return invoke<SqlDumpSummary>('export_sql_dump', {
+    connectionId,
+    database,
+    instanceDb,
+    filePath,
+    options,
+  });
+}

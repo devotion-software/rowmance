@@ -489,6 +489,7 @@ pub fn run() {
             commands::import::import_csv_execute_text,
             commands::import::import_sql_file,
             commands::import::import_sql_text,
+            commands::dump::export_sql_dump,
             // ERD
             commands::erd::erd_get_graph,
             // Themes
