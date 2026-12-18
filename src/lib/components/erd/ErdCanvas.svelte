@@ -4,7 +4,7 @@
   Pan and zoom are handled with d3-zoom.
 -->
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { zoom as d3zoom, zoomIdentity, type ZoomBehavior } from 'd3-zoom';
   import { select } from 'd3-selection';
   import ELK from 'elkjs/lib/elk.bundled.js';
@@ -13,6 +13,14 @@
   import { errorMessage } from '$lib/utils/errors';
   import type { LayoutResult, LayoutEdge } from './erd-worker';
   import Loader from '$lib/components/ui/Loader.svelte';
+  import {
+    connectorPath,
+    diagramSize,
+    loadPositions,
+    positionsKey,
+    savePositions,
+    type NodePositions,
+  } from './erd-drag';
 
   interface Props {
     connectionId: string;
@@ -40,6 +48,112 @@
   const NODE_WIDTH = 200;
 
   const elk = new ELK();
+
+  // ── Dragging tables ────────────────────────────────────────────────────────
+
+  // The diagram is loaded once on mount, so the key is fixed too.
+  const storageKey = untrack(() => positionsKey(connectionId, database, instanceDb));
+  /** Where the user has moved tables to (remembered per database). */
+  let positions = $state<NodePositions>(loadPositions(storageKey));
+  /** ELK's own positions, for "Reset layout". */
+  let autoPositions: NodePositions = {};
+
+  /** Pointer movement (in screen px) below which a press counts as a click. */
+  const DRAG_THRESHOLD = 4;
+
+  let drag: {
+    id: string;
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+  } | null = null;
+  let draggingId = $state<string | null>(null);
+
+  function nodeById(id: string) {
+    return layout?.nodes.find((n) => n.id === id);
+  }
+
+  function handleNodePointerDown(e: PointerEvent, id: string): void {
+    if (e.button !== 0) return;
+    const node = nodeById(id);
+    if (!node) return;
+    drag = {
+      id,
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startX: node.x,
+      startY: node.y,
+      moved: false,
+    };
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+  }
+
+  function handleNodePointerMove(e: PointerEvent): void {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const dx = e.clientX - drag.startClientX;
+    const dy = e.clientY - drag.startClientY;
+    if (!drag.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+    drag.moved = true;
+    draggingId = drag.id;
+    const node = nodeById(drag.id);
+    if (!node) return;
+    node.x = drag.startX + dx / transform.k;
+    node.y = drag.startY + dy / transform.k;
+  }
+
+  function handleNodePointerUp(e: PointerEvent): void {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const { id, moved } = drag;
+    drag = null;
+    draggingId = null;
+    if (!moved) {
+      openTable(id);
+      return;
+    }
+    const node = nodeById(id);
+    if (!node) return;
+    positions = { ...positions, [id]: { x: node.x, y: node.y } };
+    savePositions(storageKey, positions);
+  }
+
+  function handleNodePointerCancel(): void {
+    if (!drag) return;
+    const node = nodeById(drag.id);
+    if (node) {
+      node.x = drag.startX;
+      node.y = drag.startY;
+    }
+    drag = null;
+    draggingId = null;
+  }
+
+  function resetLayout(): void {
+    if (!layout) return;
+    for (const node of layout.nodes) {
+      const auto = autoPositions[node.id];
+      if (auto) {
+        node.x = auto.x;
+        node.y = auto.y;
+      }
+    }
+    positions = {};
+    savePositions(storageKey, positions);
+  }
+
+  /** The path for an edge: ELK's route, or a fresh connector once either table has moved. */
+  function edgePath(edge: LayoutEdge): string {
+    const { fromTable, toTable } = edge.relation;
+    const moved = (table: string) => table in positions || table === draggingId;
+    if (!moved(fromTable) && !moved(toTable)) return buildEdgePath(edge);
+    const from = nodeById(fromTable);
+    const to = nodeById(toTable);
+    if (!from || !to) return buildEdgePath(edge);
+    return connectorPath(from, to, NODE_HEADER_HEIGHT);
+  }
 
   onMount(async () => {
     try {
@@ -96,11 +210,29 @@
         })),
       }));
 
+      autoPositions = Object.fromEntries(layoutNodes.map((n) => [n.id, { x: n.x, y: n.y }]));
+      // Forget saved positions of tables that no longer exist.
+      const known = new Set(layoutNodes.map((n) => n.id));
+      const kept = Object.fromEntries(Object.entries(positions).filter(([id]) => known.has(id)));
+      if (Object.keys(kept).length !== Object.keys(positions).length) {
+        positions = kept;
+        savePositions(storageKey, kept);
+      }
+      for (const n of layoutNodes) {
+        const saved = positions[n.id];
+        if (saved) {
+          n.x = saved.x;
+          n.y = saved.y;
+        }
+      }
+      const hasSaved = Object.keys(positions).length > 0;
+      const size = hasSaved ? diagramSize(layoutNodes) : null;
+
       layout = {
         nodes: layoutNodes,
         edges: layoutEdges,
-        width: layouted.width ?? 800,
-        height: layouted.height ?? 600,
+        width: size?.width ?? layouted.width ?? 800,
+        height: size?.height ?? layouted.height ?? 600,
       } as LayoutResult;
     } catch (err) {
       error = errorMessage(err);
@@ -114,6 +246,13 @@
     const svg = select<SVGSVGElement, unknown>(svgEl);
     zoomBehaviour = d3zoom<SVGSVGElement, unknown>()
       .scaleExtent([0.1, 4])
+      // Presses on a table drag it instead of panning; the wheel still zooms over them.
+      .filter(
+        (event: Event) =>
+          event.type === 'wheel' ||
+          (!(event.target as Element | null)?.closest?.('.erd-node') &&
+            !(event as MouseEvent).button),
+      )
       .on('zoom', (event) => {
         transform = { x: event.transform.x, y: event.transform.y, k: event.transform.k };
       });
@@ -199,6 +338,13 @@
   <div class="erd-toolbar">
     <span class="erd-title">{database} — Entity Relationship Diagram</span>
     <div class="toolbar-gap"></div>
+    {#if Object.keys(positions).length > 0}
+      <button
+        class="toolbar-btn"
+        onclick={resetLayout}
+        title="Put every table back where the automatic layout placed it">Reset layout</button
+      >
+    {/if}
     <button class="toolbar-btn" onclick={exportSvg} title="Export SVG">Export SVG</button>
     <button class="toolbar-btn" onclick={exportPng} title="Export PNG">Export PNG</button>
   </div>
@@ -222,19 +368,28 @@
       <g transform="translate({transform.x},{transform.y}) scale({transform.k})">
         <!-- Edges rendered behind nodes -->
         {#each layout.edges as edge (edge.id)}
-          <path class="erd-edge" d={buildEdgePath(edge)} marker-end="url(#arrowhead)" />
+          <path class="erd-edge" d={edgePath(edge)} marker-end="url(#arrowhead)" />
         {/each}
 
         <!-- Table nodes -->
         {#each layout.nodes as node (node.id)}
-          <!-- svelte-ignore a11y_click_events_have_key_events -->
           <g
             class="erd-node"
+            class:dragging={draggingId === node.id}
             transform="translate({node.x},{node.y})"
-            onclick={() => openTable(node.id)}
+            onpointerdown={(e) => handleNodePointerDown(e, node.id)}
+            onpointermove={handleNodePointerMove}
+            onpointerup={handleNodePointerUp}
+            onpointercancel={handleNodePointerCancel}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openTable(node.id);
+              }
+            }}
             role="button"
             tabindex="0"
-            aria-label="Open table {node.id}"
+            aria-label="Open table {node.id} (drag to move)"
           >
             <!-- Node background -->
             <rect
@@ -369,6 +524,11 @@
 
   :global(.erd-node) {
     cursor: pointer;
+    touch-action: none;
+  }
+
+  :global(.erd-node.dragging) {
+    cursor: grabbing;
   }
 
   :global(.node-bg) {
