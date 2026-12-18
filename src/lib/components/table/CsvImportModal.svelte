@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import * as importApi from '$lib/tauri/import';
   import Modal from '$lib/components/Modal.svelte';
   import Select from '$lib/components/ui/Select.svelte';
@@ -19,11 +19,25 @@
   interface Props {
     connectionId: string;
     source?: 'file' | 'clipboard';
+    /** Database (schema) to import into. */
+    database?: string | null;
+    /** SQL Server: the instance database. */
+    instanceDb?: string | null;
+    /** Import into this existing table by default (from a table's view). */
+    defaultTable?: string | null;
     onclose: () => void;
     onimported?: (_rowCount: number) => void;
   }
 
-  const { connectionId, source = 'file', onclose, onimported }: Props = $props();
+  const {
+    connectionId,
+    source = 'file',
+    database = null,
+    instanceDb = null,
+    defaultTable = null,
+    onclose,
+    onimported,
+  }: Props = $props();
 
   type Step = 'pick' | 'preview' | 'importing' | 'done';
   let step = $state<Step>('pick');
@@ -32,7 +46,8 @@
   let preview = $state<importApi.CsvPreview | null>(null);
   let columns = $state<InferredColumn[]>([]);
   let tableName = $state('');
-  let createTable = $state(true);
+  // A table view imports into its own table, which already exists.
+  let createTable = $state(untrack(() => !defaultTable));
   let importedCount = $state(0);
   let error = $state<string | null>(null);
   let loading = $state(false);
@@ -82,7 +97,7 @@
       columns = preview.columns.map((c) => ({ name: c.name, inferredType: c.inferredType }));
       const parts = filePath.replace(/\\/g, '/').split('/');
       const fname = parts[parts.length - 1] ?? '';
-      tableName = fname.replace(/\.csv$/i, '').replace(/[^a-zA-Z0-9_]/g, '_');
+      tableName = defaultTable ?? fname.replace(/\.csv$/i, '').replace(/[^a-zA-Z0-9_]/g, '_');
       step = 'preview';
     } catch (err) {
       error = errorMessage(err);
@@ -97,7 +112,7 @@
     try {
       preview = await importApi.importCsvPreviewText(text);
       columns = preview.columns.map((c) => ({ name: c.name, inferredType: c.inferredType }));
-      tableName = 'imported_data';
+      tableName = defaultTable ?? 'imported_data';
       step = 'preview';
     } catch (err) {
       error = errorMessage(err);
@@ -139,6 +154,8 @@
           tableName.trim(),
           createTable,
           overrides,
+          database,
+          instanceDb,
         );
       } else {
         importedCount = await importApi.importCsvExecute(
@@ -147,6 +164,8 @@
           tableName.trim(),
           createTable,
           overrides,
+          database,
+          instanceDb,
         );
       }
       step = 'done';

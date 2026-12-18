@@ -36,7 +36,18 @@ describe('importCsvExecute', () => {
       tableName: 'users',
       createTable: true,
       columnOverrides: overrides,
+      database: null,
+      instanceDb: null,
     });
+  });
+
+  it('passes the target database', async () => {
+    mockInvoke.mockResolvedValue(1);
+    await importCsvExecute('conn-1', '/tmp/data.csv', 'users', false, [], 'dbo', 'Sales');
+    expect(mockInvoke).toHaveBeenCalledWith(
+      'import_csv_execute',
+      expect.objectContaining({ database: 'dbo', instanceDb: 'Sales' }),
+    );
   });
 });
 
@@ -49,6 +60,8 @@ describe('importSqlFile', () => {
       connectionId: 'conn-1',
       filePath: '/tmp/schema.sql',
       stopOnError: false,
+      database: null,
+      instanceDb: null,
     });
   });
 });

@@ -490,7 +490,7 @@ impl DatabaseEngine for SqlServerEngine {
         &self,
         database: &str,
         table: &str,
-        _instance_db: Option<&str>,
+        instance_db: Option<&str>,
         headers: &[String],
         rows: &[Vec<String>],
         create_table: bool,
@@ -503,17 +503,23 @@ impl DatabaseEngine for SqlServerEngine {
 
         let q = |ident: &str| format!("[{}]", ident.replace(']', "]]"));
 
+        // `database` is the schema here; with none given, use the default one.
+        // The instance database, when given, qualifies the name too.
+        let schema = if database.is_empty() { "dbo" } else { database };
+        let target = match instance_db.filter(|d| !d.is_empty()) {
+            Some(db) => format!("{}.{}.{}", q(db), q(schema), q(table)),
+            None => format!("{}.{}", q(schema), q(table)),
+        };
+
         if create_table {
             let col_defs: Vec<String> = headers
                 .iter()
                 .map(|h| format!("{} NVARCHAR(MAX)", q(h)))
                 .collect();
             let ddl = format!(
-                "IF OBJECT_ID(N'{}.{}', N'U') IS NULL CREATE TABLE {}.{} ({})",
-                q(database),
-                q(table),
-                q(database),
-                q(table),
+                "IF OBJECT_ID(N'{}', N'U') IS NULL CREATE TABLE {} ({})",
+                target.replace('\'', "''"),
+                target,
                 col_defs.join(", ")
             );
             crate::connections::sqlserver::exec_simple(&mut conn, &ddl).await?;
@@ -522,9 +528,8 @@ impl DatabaseEngine for SqlServerEngine {
         let col_list: Vec<String> = headers.iter().map(|h| q(h)).collect();
         let placeholders: Vec<String> = (1..=headers.len()).map(|i| format!("@P{i}")).collect();
         let sql = format!(
-            "INSERT INTO {}.{} ({}) VALUES ({})",
-            q(database),
-            q(table),
+            "INSERT INTO {} ({}) VALUES ({})",
+            target,
             col_list.join(", "),
             placeholders.join(", ")
         );

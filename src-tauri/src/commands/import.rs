@@ -160,6 +160,7 @@ pub async fn import_csv_preview_text(csv_text: String) -> Result<CsvPreview, App
     csv_preview_from_text(&csv_text)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn csv_execute_from_text(
     sqlite: &sqlx::SqlitePool,
     connections: &Arc<ConnectionManager>,
@@ -168,6 +169,8 @@ async fn csv_execute_from_text(
     table_name: String,
     create_table: bool,
     _column_overrides: Vec<ColumnOverride>,
+    database: Option<String>,
+    instance_db: Option<String>,
 ) -> Result<u32, AppError> {
     check_read_only(sqlite, &connection_id).await?;
 
@@ -191,7 +194,14 @@ async fn csv_execute_from_text(
         .get_engine(&connection_id)
         .map_err(AppError::from)?;
     let count = engine
-        .import_csv("", &table_name, None, &headers, &all_records, create_table)
+        .import_csv(
+            database.as_deref().unwrap_or(""),
+            &table_name,
+            instance_db.as_deref(),
+            &headers,
+            &all_records,
+            create_table,
+        )
         .await
         .map_err(|e| AppError::new("QUERY_ERROR", e.to_string()))?;
     let inserted = count as u32;
@@ -201,6 +211,7 @@ async fn csv_execute_from_text(
 
 /// Import a CSV file into a database table.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn import_csv_execute(
     sqlite: State<'_, sqlx::SqlitePool>,
     connections: State<'_, Arc<ConnectionManager>>,
@@ -209,6 +220,8 @@ pub async fn import_csv_execute(
     table_name: String,
     create_table: bool,
     column_overrides: Vec<ColumnOverride>,
+    database: Option<String>,
+    instance_db: Option<String>,
 ) -> Result<u32, AppError> {
     let content = std::fs::read_to_string(&file_path)
         .map_err(|e| AppError::new("IO_ERROR", format!("Cannot read {file_path}: {e}")))?;
@@ -220,12 +233,15 @@ pub async fn import_csv_execute(
         table_name,
         create_table,
         column_overrides,
+        database,
+        instance_db,
     )
     .await
 }
 
 /// Import CSV data from a raw text string (e.g. clipboard content).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn import_csv_execute_text(
     sqlite: State<'_, sqlx::SqlitePool>,
     connections: State<'_, Arc<ConnectionManager>>,
@@ -234,6 +250,8 @@ pub async fn import_csv_execute_text(
     table_name: String,
     create_table: bool,
     column_overrides: Vec<ColumnOverride>,
+    database: Option<String>,
+    instance_db: Option<String>,
 ) -> Result<u32, AppError> {
     csv_execute_from_text(
         sqlite.inner(),
@@ -243,10 +261,13 @@ pub async fn import_csv_execute_text(
         table_name,
         create_table,
         column_overrides,
+        database,
+        instance_db,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sql_execute_from_text(
     app: tauri::AppHandle,
     sqlite: &sqlx::SqlitePool,
@@ -254,6 +275,8 @@ async fn sql_execute_from_text(
     connection_id: String,
     content: String,
     stop_on_error: bool,
+    database: Option<String>,
+    instance_db: Option<String>,
 ) -> Result<u32, AppError> {
     use tauri::Emitter;
 
@@ -265,6 +288,21 @@ async fn sql_execute_from_text(
         .get_engine(&connection_id)
         .map_err(AppError::from)?;
 
+    // Run every statement on one connection, in the chosen database, so that
+    // session settings in the script (SET FOREIGN_KEY_CHECKS = 0, …) apply to
+    // the statements after them.
+    let mut session = engine.begin_session().await.map_err(AppError::from)?;
+    let context = instance_db
+        .as_deref()
+        .or(database.as_deref())
+        .filter(|d| !d.is_empty());
+    if let Some(db) = context {
+        session
+            .switch_context(db)
+            .await
+            .map_err(|e| AppError::new("QUERY_ERROR", e.to_string()))?;
+    }
+
     let mut executed = 0u32;
     let mut errors = 0u32;
 
@@ -274,7 +312,7 @@ async fn sql_execute_from_text(
             continue;
         }
 
-        let error = engine.execute_ddl(stmt).await.err().map(|e| e.to_string());
+        let error = session.execute_raw(stmt).await.err().map(|e| e.to_string());
 
         let progress = ImportProgress {
             current: i as u32 + 1,
@@ -301,6 +339,7 @@ async fn sql_execute_from_text(
 
 /// Execute all statements in a SQL file, emitting progress events.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn import_sql_file(
     app: tauri::AppHandle,
     sqlite: State<'_, sqlx::SqlitePool>,
@@ -308,6 +347,8 @@ pub async fn import_sql_file(
     connection_id: String,
     file_path: String,
     stop_on_error: bool,
+    database: Option<String>,
+    instance_db: Option<String>,
 ) -> Result<u32, AppError> {
     let content = std::fs::read_to_string(&file_path)
         .map_err(|e| AppError::new("IO_ERROR", format!("Cannot read {file_path}: {e}")))?;
@@ -318,12 +359,15 @@ pub async fn import_sql_file(
         connection_id,
         content,
         stop_on_error,
+        database,
+        instance_db,
     )
     .await
 }
 
 /// Execute SQL statements from a raw text string (e.g. clipboard content).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn import_sql_text(
     app: tauri::AppHandle,
     sqlite: State<'_, sqlx::SqlitePool>,
@@ -331,6 +375,8 @@ pub async fn import_sql_text(
     connection_id: String,
     sql_text: String,
     stop_on_error: bool,
+    database: Option<String>,
+    instance_db: Option<String>,
 ) -> Result<u32, AppError> {
     sql_execute_from_text(
         app,
@@ -339,6 +385,8 @@ pub async fn import_sql_text(
         connection_id,
         sql_text,
         stop_on_error,
+        database,
+        instance_db,
     )
     .await
 }

@@ -17,11 +17,22 @@
   interface Props {
     connectionId: string;
     source?: 'file' | 'clipboard';
+    /** Database (schema) the statements run in. */
+    database?: string | null;
+    /** SQL Server: the instance database. */
+    instanceDb?: string | null;
     onclose: () => void;
     onimported?: (_statementCount: number) => void;
   }
 
-  const { connectionId, source = 'file', onclose, onimported }: Props = $props();
+  const {
+    connectionId,
+    source = 'file',
+    database = null,
+    instanceDb = null,
+    onclose,
+    onimported,
+  }: Props = $props();
 
   interface ProgressEvent {
     current: number;
@@ -84,9 +95,21 @@
 
     try {
       if (source === 'clipboard') {
-        executedCount = await importApi.importSqlText(connectionId, sqlText, stopOnError);
+        executedCount = await importApi.importSqlText(
+          connectionId,
+          sqlText,
+          stopOnError,
+          database,
+          instanceDb,
+        );
       } else {
-        executedCount = await importApi.importSqlFile(connectionId, filePath, stopOnError);
+        executedCount = await importApi.importSqlFile(
+          connectionId,
+          filePath,
+          stopOnError,
+          database,
+          instanceDb,
+        );
       }
       phase = 'done';
       onimported?.(executedCount);

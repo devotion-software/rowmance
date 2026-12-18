@@ -2441,6 +2441,9 @@
 {#if showCsvImport}
   <CsvImportModal
     {connectionId}
+    {database}
+    {instanceDb}
+    defaultTable={table}
     source={importSource}
     onclose={() => (showCsvImport = false)}
     onimported={(count) => {
@@ -2454,6 +2457,8 @@
 {#if showSqlImport}
   <SqlImportModal
     {connectionId}
+    {database}
+    {instanceDb}
     source={importSource}
     onclose={() => (showSqlImport = false)}
     onimported={(count) => {
