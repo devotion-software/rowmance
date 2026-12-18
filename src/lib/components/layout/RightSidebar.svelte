@@ -20,6 +20,12 @@
   import JsonViewerPanel from '$lib/components/json/JsonViewerPanel.svelte';
   import AiChatPanel from '$lib/components/ai/AiChatPanel.svelte';
   import type { AppCommandDetail } from '$lib/components/palette/palette-commands';
+  import type { Component } from 'svelte';
+  import CtxMenuContainer from '$lib/components/ui/ContextMenu.svelte';
+  import CtxItem from '$lib/components/ui/CtxItem.svelte';
+  import CtxSep from '$lib/components/ui/CtxSep.svelte';
+  import { useSettings } from '$lib/stores/settings.svelte';
+  import { movePanel, orderPanels, toggleHidden } from '$lib/utils/panelOrder';
 
   type ActivePanel =
     | 'history'
@@ -40,6 +46,70 @@
   const { initialPanel = 'history', onPanelChange }: Props = $props();
 
   let activePanel = $state<ActivePanel>(untrack(() => initialPanel));
+
+  // ── Panel order and visibility ─────────────────────────────────────────────
+
+  type PanelId = Exclude<ActivePanel, null | 'table-info'>;
+
+  interface PanelDef {
+    id: PanelId;
+    title: string;
+    icon: Component<{ width?: number; height?: number }>;
+    iconSize: number;
+  }
+
+  const PANELS: PanelDef[] = [
+    { id: 'history', title: 'Query History', icon: ClockIcon, iconSize: 15 },
+    { id: 'saved', title: 'Saved Queries', icon: BookmarkIcon, iconSize: 15 },
+    { id: 'column', title: 'Column Inspector', icon: SearchPlusIcon, iconSize: 15 },
+    { id: 'relations', title: 'Relations', icon: LinkIcon, iconSize: 15 },
+    { id: 'json', title: 'JSON Viewer', icon: JsonIcon, iconSize: 15 },
+    { id: 'dashboards', title: 'Dashboards', icon: GridIcon, iconSize: 13 },
+    { id: 'ai-chat', title: 'AI Chats', icon: ChatIcon, iconSize: 15 },
+  ];
+  const DEFAULT_ORDER = PANELS.map((p) => p.id);
+
+  const settingsStore = useSettings();
+
+  const panelOrder = $derived(
+    orderPanels(DEFAULT_ORDER, settingsStore.settings.rightSidebarPanelOrder ?? []),
+  );
+  const hiddenPanels = $derived(settingsStore.settings.rightSidebarHiddenPanels ?? []);
+  const orderedPanels = $derived(
+    panelOrder.map((id) => PANELS.find((p) => p.id === id)).filter((p) => p !== undefined),
+  );
+  const visiblePanels = $derived(orderedPanels.filter((p) => !hiddenPanels.includes(p.id)));
+
+  // A hidden panel can't stay open: fall back to the first visible one.
+  $effect(() => {
+    const active = activePanel;
+    if (active && active !== 'table-info' && hiddenPanels.includes(active)) {
+      untrack(() => selectPanel(visiblePanels[0]?.id ?? null));
+    }
+  });
+
+  let tabMenu = $state<{ x: number; y: number; id: PanelId } | null>(null);
+
+  function openTabMenu(e: MouseEvent, id: PanelId): void {
+    e.preventDefault();
+    e.stopPropagation();
+    tabMenu = { x: e.clientX, y: e.clientY, id };
+  }
+
+  function moveTab(id: PanelId, delta: -1 | 1): void {
+    settingsStore.set('rightSidebarPanelOrder', movePanel(panelOrder, hiddenPanels, id, delta));
+    tabMenu = null;
+  }
+
+  function toggleTab(id: PanelId): void {
+    settingsStore.set('rightSidebarHiddenPanels', toggleHidden(panelOrder, hiddenPanels, id));
+  }
+
+  function resetTabs(): void {
+    settingsStore.set('rightSidebarPanelOrder', []);
+    settingsStore.set('rightSidebarHiddenPanels', []);
+    tabMenu = null;
+  }
 
   function selectPanel(panel: ActivePanel) {
     activePanel = panel;
@@ -96,111 +166,52 @@
     onkeydown={handleTabStripKeydown}
   >
     <div class="spacer"></div>
-    <button
-      class="tab-btn"
-      class:active={activePanel === 'history'}
-      role="tab"
-      aria-selected={activePanel === 'history'}
-      aria-controls="panel-history"
-      title="Query History"
-      onclick={(e) => {
-        e.stopPropagation();
-        selectPanel('history');
-      }}
-    >
-      <ClockIcon width={15} height={15} />
-    </button>
-
-    <button
-      class="tab-btn"
-      class:active={activePanel === 'saved'}
-      role="tab"
-      aria-selected={activePanel === 'saved'}
-      aria-controls="panel-saved"
-      title="Saved Queries"
-      onclick={(e) => {
-        e.stopPropagation();
-        selectPanel('saved');
-      }}
-    >
-      <BookmarkIcon width={15} height={15} />
-    </button>
-
-    <button
-      class="tab-btn"
-      class:active={activePanel === 'column'}
-      role="tab"
-      aria-selected={activePanel === 'column'}
-      aria-controls="panel-column"
-      title="Column Inspector"
-      onclick={(e) => {
-        e.stopPropagation();
-        selectPanel('column');
-      }}
-    >
-      <SearchPlusIcon width={15} height={15} />
-    </button>
-
-    <button
-      class="tab-btn"
-      class:active={activePanel === 'relations'}
-      role="tab"
-      aria-selected={activePanel === 'relations'}
-      aria-controls="panel-relations"
-      title="Relations"
-      onclick={(e) => {
-        e.stopPropagation();
-        selectPanel('relations');
-      }}
-    >
-      <LinkIcon width={15} height={15} />
-    </button>
-
-    <button
-      class="tab-btn"
-      class:active={activePanel === 'json'}
-      role="tab"
-      aria-selected={activePanel === 'json'}
-      aria-controls="panel-json"
-      title="JSON Viewer"
-      onclick={(e) => {
-        e.stopPropagation();
-        selectPanel('json');
-      }}
-    >
-      <JsonIcon width={15} height={15} />
-    </button>
-
-    <button
-      class="tab-btn"
-      class:active={activePanel === 'dashboards'}
-      role="tab"
-      aria-selected={activePanel === 'dashboards'}
-      aria-controls="panel-dashboards"
-      title="Dashboards"
-      onclick={(e) => {
-        e.stopPropagation();
-        selectPanel('dashboards');
-      }}
-    >
-      <GridIcon width={13} height={13} />
-    </button>
-
-    <button
-      class="tab-btn"
-      class:active={activePanel === 'ai-chat'}
-      role="tab"
-      aria-selected={activePanel === 'ai-chat'}
-      aria-controls="panel-ai-chat"
-      title="AI Chats"
-      onclick={(e) => {
-        e.stopPropagation();
-        selectPanel('ai-chat');
-      }}
-    >
-      <ChatIcon width={15} height={15} />
-    </button>
+    {#each visiblePanels as panel (panel.id)}
+      <button
+        class="tab-btn"
+        class:active={activePanel === panel.id}
+        role="tab"
+        aria-selected={activePanel === panel.id}
+        aria-controls="panel-{panel.id}"
+        title={panel.title}
+        onclick={(e) => {
+          e.stopPropagation();
+          selectPanel(panel.id);
+        }}
+        oncontextmenu={(e) => openTabMenu(e, panel.id)}
+      >
+        <panel.icon width={panel.iconSize} height={panel.iconSize} />
+      </button>
+    {/each}
   </div>
+
+  <CtxMenuContainer
+    x={tabMenu?.x ?? 0}
+    y={tabMenu?.y ?? 0}
+    open={tabMenu !== null}
+    onclose={() => (tabMenu = null)}
+    minWidth={200}
+  >
+    {#if tabMenu}
+      {@const visibleIdx = visiblePanels.findIndex((p) => p.id === tabMenu?.id)}
+      <CtxItem onclick={() => tabMenu && moveTab(tabMenu.id, -1)} disabled={visibleIdx <= 0}
+        >Move Left</CtxItem
+      >
+      <CtxItem
+        onclick={() => tabMenu && moveTab(tabMenu.id, 1)}
+        disabled={visibleIdx < 0 || visibleIdx >= visiblePanels.length - 1}>Move Right</CtxItem
+      >
+      <CtxSep />
+      {#each orderedPanels as panel (panel.id)}
+        {@const shown = !hiddenPanels.includes(panel.id)}
+        <CtxItem onclick={() => toggleTab(panel.id)} disabled={shown && visiblePanels.length <= 1}>
+          <span class="menu-check" aria-hidden="true">{shown ? '✓' : ''}</span>{panel.title}
+        </CtxItem>
+      {/each}
+      <CtxSep />
+      <CtxItem onclick={resetTabs}>Reset Tabs</CtxItem>
+    {/if}
+  </CtxMenuContainer>
 
   <!-- Panel content -->
   <div class="panel-content">
@@ -281,6 +292,12 @@
 
   .spacer {
     flex: 1;
+  }
+
+  .menu-check {
+    display: inline-block;
+    width: 16px;
+    color: var(--color-accent);
   }
 
   .panel-content {

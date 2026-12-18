@@ -625,6 +625,10 @@ export interface AppSettings {
   leftSidebarVisible: boolean;
   rightSidebarVisible: boolean;
   rightSidebarPanel: string;
+  /** Right sidebar panel ids in the order their tabs are shown (empty = default order). */
+  rightSidebarPanelOrder: string[];
+  /** Right sidebar panel ids whose tabs are hidden. */
+  rightSidebarHiddenPanels: string[];
   clickOutsideEdit: 'discard' | 'confirm';
   nowTimeSource: 'user' | 'database' | 'utc';
   booleanDisplay: 'tick-cross' | 'true-false' | '1-0' | 'as-saved';
@@ -714,6 +718,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   leftSidebarVisible: true,
   rightSidebarVisible: false,
   rightSidebarPanel: 'history',
+  rightSidebarPanelOrder: [],
+  rightSidebarHiddenPanels: [],
   clickOutsideEdit: 'discard',
   nowTimeSource: 'user',
   booleanDisplay: 'tick-cross',

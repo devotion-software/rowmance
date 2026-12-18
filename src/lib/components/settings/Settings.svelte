@@ -121,6 +121,8 @@
       'sidebarToggleButtonsVisible',
       'maxHorizontalSplits',
       'maxVerticalSplits',
+      'rightSidebarPanelOrder',
+      'rightSidebarHiddenPanels',
     ],
     tabs: [
       'openItemsLocation',
